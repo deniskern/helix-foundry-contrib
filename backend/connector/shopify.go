@@ -437,6 +437,21 @@ func (k *shopifyKind) SyncPass(ctx context.Context, src Source, tables []Table, 
 			return tables, err
 		}
 	}
+	// The orders read, by month of processed_at. Without read_all_orders the
+	// kept rows are not read again, so there is nothing to count against.
+	var months map[string]int
+	check, _ := rows["orders"].(Shortfaller)
+	if check != nil && asked["orders"] && c.granted("read_all_orders") {
+		months = map[string]int{}
+		plain := write
+		write = func(table string, row map[string]any) error {
+			if at, ok := row["processed_at"].(string); ok && table == "orders" && len(at) >= 7 {
+				months[at[:7]]++
+			}
+			return plain(table, row)
+		}
+	}
+	began := time.Now()
 	var reads []shopifyRead
 	for _, op := range shopifyOps {
 		if slices.ContainsFunc(op.tables(), func(t string) bool { return asked[t] }) {
@@ -445,6 +460,11 @@ func (k *shopifyKind) SyncPass(ctx context.Context, src Source, tables []Table, 
 	}
 	if err := c.read(ctx, reads, write, nil); err != nil {
 		return tables, err
+	}
+	if months != nil {
+		if err := c.compareOrders(ctx, began, months, check); err != nil {
+			return tables, err
+		}
 	}
 	if asked[shopifySessions] {
 		now := time.Now().UTC()
