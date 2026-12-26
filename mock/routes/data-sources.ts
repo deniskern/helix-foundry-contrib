@@ -7555,6 +7555,17 @@ const shopifyObjects: [
       ["shipping_line_id", "shipping_lines"],
     ],
   ],
+  [
+    "sales",
+    3310,
+    [
+      ["order_id", "orders"],
+      ["refund_id", "refunds"],
+      ["return_id", "returns"],
+      ["line_item_id", "order_lines"],
+      ["shipping_line_id", "shipping_lines"],
+    ],
+  ],
   ["returns", 23, [["order_id", "orders"]]],
   [
     "return_lines",
@@ -7618,6 +7629,7 @@ const shopifyOrderTables = [
   "refunds",
   "fulfillments",
   "refund_lines",
+  "sales",
   "returns",
   "return_lines",
 ];
