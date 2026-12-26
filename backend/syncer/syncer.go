@@ -1198,7 +1198,7 @@ func (r *run) passTables(ctx context.Context, pass connector.PassKind, src conne
 	var read []connector.Table
 	for _, table := range tables {
 		if r.done(table.Name, followed[table.Name]) {
-			rows[table.Name] = discard{r.progress}
+			rows[table.Name] = discard{r.progress, &r.short}
 			if err := r.docs.begin(ctx, table.Name, discarding); err != nil {
 				return err
 			}
@@ -1419,10 +1419,16 @@ func (w *passWriter) keep(err error) error {
 
 // discard takes the rows of a table a pass reads that an earlier attempt
 // of the sync already published: read from the source all the same.
-type discard struct{ progress *progress }
+type discard struct {
+	progress *progress
+	short    *[]string
+}
 
 func (d discard) Write(map[string]any) error { d.progress.read(); return nil }
 func (d discard) WriteJSON([]byte) error     { d.progress.read(); return nil }
+
+// Short still fails the sync: the published table is as incomplete.
+func (d discard) Short(why string) { *d.short = append(*d.short, why) }
 
 // FailTable drops nothing: the table is already published.
 func (d discard) FailTable(*connector.TableLimitError) error { return nil }
