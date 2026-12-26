@@ -1002,6 +1002,11 @@ func (u Unimplemented) OweFoundryRefreshes(context.Context, string, string, stri
 	u.unimplemented("OweFoundryRefreshes")
 	return nil
 }
+func (u Unimplemented) RenameFoundryOntology(context.Context, string, string, string) error {
+	u.unimplemented("RenameFoundryOntology")
+	return nil
+}
+
 func (u Unimplemented) SetFoundryOntologyAutoRefresh(context.Context, string, string, bool) error {
 	u.unimplemented("SetFoundryOntologyAutoRefresh")
 	return nil

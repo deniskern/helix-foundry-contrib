@@ -2629,6 +2629,40 @@ func TestFoundryLoadRPCs(t *testing.T) {
 	})
 }
 
+func (s *foundryStore) RenameFoundryOntology(_ context.Context, workspaceID, id, name string) error {
+	o, ok := s.ontologies[id]
+	if !ok || o.WorkspaceID != workspaceID || o.DeletedAt != nil {
+		return foundrystore.ErrNotFound
+	}
+	o.Name = name
+	return nil
+}
+
+func TestFoundryOntologyRename(t *testing.T) {
+	ctx := context.Background()
+	s, store, _ := foundryService(t)
+	resp, err := s.CreateFoundryOntology(ctx, &foundryv1.CreateFoundryOntologyRequest{
+		WorkspaceId: "ws-1", Name: "Trial", TenantId: "tenant-9", ClientToken: "click-1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := resp.GetOntology().GetId()
+	before := store.ontologies[id].AutoRefresh
+	name := " Support "
+	resp, err = s.UpdateFoundryOntology(ctx, &foundryv1.UpdateFoundryOntologyRequest{WorkspaceId: "ws-1", OntologyId: id, Name: &name})
+	if err != nil || resp.GetOntology().GetName() != "Support" || store.ontologies[id].AutoRefresh != before {
+		t.Fatalf("rename = %v, %v", resp.GetOntology().GetName(), err)
+	}
+	for _, bad := range []string{"  ", strings.Repeat("a", maxFoundryOntologyNameChars+1)} {
+		off := !before
+		_, err := s.UpdateFoundryOntology(ctx, &foundryv1.UpdateFoundryOntologyRequest{WorkspaceId: "ws-1", OntologyId: id, Name: &bad, AutoRefresh: &off})
+		if status.Code(err) != codes.InvalidArgument || store.ontologies[id].Name != "Support" || store.ontologies[id].AutoRefresh != before {
+			t.Fatalf("name %q: %v", bad, err)
+		}
+	}
+}
+
 func (s *foundryStore) SetFoundryOntologyAutoRefresh(_ context.Context, workspaceID, id string, on bool) error {
 	o, ok := s.ontologies[id]
 	if !ok || o.WorkspaceID != workspaceID || o.DeletedAt != nil {
