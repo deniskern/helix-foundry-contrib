@@ -30,6 +30,9 @@ func (c *shopifyClient) compareOrders(ctx context.Context, now time.Time, read m
 		spare, cancel = context.WithTimeout(ctx, time.Until(end)/2)
 	}
 	defer cancel()
+	bound := func(at time.Time) string { return "'" + at.Format(time.RFC3339) + "'" }
+	// An order created since the read began can carry an earlier processed_at.
+	created := " created_at:<" + bound(now)
 	var short []string
 	compare := func(label, query string, have int) error {
 		var data struct {
@@ -38,7 +41,7 @@ func (c *shopifyClient) compareOrders(ctx context.Context, now time.Time, read m
 			} `json:"ordersCount"`
 		}
 		if err := c.graphql(spare, "query OrdersCount($query: String) { ordersCount(query: $query, limit: null) { count } }",
-			map[string]any{"query": query}, &data); err != nil {
+			map[string]any{"query": query + created}, &data); err != nil {
 			return err
 		}
 		if data.Count.Count > have {
@@ -46,7 +49,6 @@ func (c *shopifyClient) compareOrders(ctx context.Context, now time.Time, read m
 		}
 		return nil
 	}
-	bound := func(at time.Time) string { return "'" + at.Format(time.RFC3339) + "'" }
 	// Months with no order read are asked too: a whole month can be missing.
 	err := compare("before "+first.Format("2006-01"), "processed_at:<"+bound(first), 0)
 	for month := first; err == nil && month.Before(current); month = month.AddDate(0, 1, 0) {

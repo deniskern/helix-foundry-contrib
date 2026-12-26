@@ -52,6 +52,9 @@ func TestShopifyOrdersCount(t *testing.T) {
 			s.bulk["orders"] = strings.ReplaceAll(s.bulk["orders"], `"__typename":"Order",`,
 				`"__typename":"Order","processedAt":"2026-10-05T10:00:00Z",`)
 			s.ordersCount = func(query string) int {
+				if !strings.Contains(query, " created_at:<'") {
+					t.Errorf("count of orders created since the read began: %q", query)
+				}
 				for start, n := range tc.counts {
 					if strings.HasPrefix(query, start) {
 						return n
