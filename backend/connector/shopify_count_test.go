@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 )
 
 type shortSink struct {
@@ -12,6 +13,26 @@ type shortSink struct {
 }
 
 func (s *shortSink) Short(why string) { s.why = why }
+
+// A count slower than the attempt has time for is noted, and the orders read
+// are still published.
+func TestShopifyOrdersCountSlow(t *testing.T) {
+	s := shopifyFullStore(t)
+	s.ordersCount = func(string) int {
+		time.Sleep(2500 * time.Millisecond)
+		return 0
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	sink := &shortSink{}
+	if _, err := shopifyTestKind(t, s).SyncPass(ctx, shopifySource(s), []Table{shopifyTableNamed("orders").table()},
+		map[string]RowWriter{"orders": sink}, noDocuments{}); err != nil {
+		t.Fatal(err)
+	}
+	if ctx.Err() != nil || len(sink.rows) != 2 || !strings.Contains(sink.why, "not every month could be checked") {
+		t.Errorf("attempt: %v, %d rows, why = %q", ctx.Err(), len(sink.rows), sink.why)
+	}
+}
 
 // A full read of orders is held against Shopify's count, month by month.
 func TestShopifyOrdersCount(t *testing.T) {

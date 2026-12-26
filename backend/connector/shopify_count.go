@@ -13,7 +13,8 @@ import (
 // processed_at (YYYY-MM, UTC), against Shopify's own count: a bulk read's
 // result can leave orders out that its rootObjectCount leaves out too. The
 // month the read began in (now) and later ones are not compared, as orders
-// still arrive in them.
+// still arrive in them. It takes at most half the time the attempt has left,
+// which leaves the rest to publish what was read.
 func (c *shopifyClient) compareOrders(ctx context.Context, now time.Time, read map[string]int, to Shortfaller) error {
 	now = now.UTC()
 	current := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC)
@@ -24,6 +25,11 @@ func (c *shopifyClient) compareOrders(ctx context.Context, now time.Time, read m
 			break
 		}
 	}
+	spare, cancel := ctx, func() {}
+	if end, ok := ctx.Deadline(); ok {
+		spare, cancel = context.WithTimeout(ctx, time.Until(end)/2)
+	}
+	defer cancel()
 	var short []string
 	compare := func(label, query string, have int) error {
 		var data struct {
@@ -31,7 +37,7 @@ func (c *shopifyClient) compareOrders(ctx context.Context, now time.Time, read m
 				Count int `json:"count"`
 			} `json:"ordersCount"`
 		}
-		if err := c.graphql(ctx, "query OrdersCount($query: String) { ordersCount(query: $query, limit: null) { count } }",
+		if err := c.graphql(spare, "query OrdersCount($query: String) { ordersCount(query: $query, limit: null) { count } }",
 			map[string]any{"query": query}, &data); err != nil {
 			return err
 		}
