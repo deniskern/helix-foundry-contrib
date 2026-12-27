@@ -13168,7 +13168,12 @@ export function prepare(
         .filter((n) => chosen.includes(n));
       return {
         kind,
-        settings: { sevdesk: tables.length ? { tables } : {} },
+        settings: {
+          sevdesk: {
+            ...(tables.length ? { tables } : {}),
+            ...(raw.files === true ? { files: true } : {}),
+          },
+        },
         secret: token,
         workspaceId,
       };
