@@ -107,7 +107,7 @@ func TestTripleWhaleCampaignDaily(t *testing.T) {
 	defer server.Close()
 	k := tripleWhaleKind{base: server.URL, http: server.Client()}
 	plain, err := k.Discover(context.Background(), Source{ForSync: true, Settings: json.RawMessage(`{}`)})
-	if err != nil || len(plain.Tables) != 2 {
+	if err != nil || len(plain.Tables) != 3 {
 		t.Fatalf("campaign tables without the setting: %v, %v", plain.Tables, err)
 	}
 	discovery, err := k.Discover(context.Background(), Source{ForSync: true, Settings: json.RawMessage(`{"campaigns":true}`)})
