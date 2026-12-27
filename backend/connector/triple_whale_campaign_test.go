@@ -88,6 +88,7 @@ func TestTripleWhaleCampaignDaily(t *testing.T) {
 			fmt.Fprint(w, "[]")
 		default:
 			secondID, clicks, clickRows, channel, spend := "2", "0", "1", "facebook-ads", "42.125"
+			account := `"act_42"`
 			switch scenario {
 			case "large total":
 				spend = "200000000.000002"
@@ -99,6 +100,12 @@ func TestTripleWhaleCampaignDaily(t *testing.T) {
 				channel = "a b"
 			case "missing ID":
 				secondID = "null"
+			case "missing account":
+				account = "null"
+			case "both missing":
+				account, secondID = `""`, "null"
+			case "wrong ID type":
+				secondID = "true"
 			case "null metric":
 				clicks = "null"
 			case "partial null metric":
@@ -107,7 +114,7 @@ func TestTripleWhaleCampaignDaily(t *testing.T) {
 				clicks = "0.5"
 			}
 			fmt.Fprintf(w, `[{"day":"2026-01-02","channel":"facebook-ads","account_id":"act_42","campaign_id":1,"spend_total":%s,"impression_total":20,"click_total":0,"source_rows":2,"spend_rows":2,"impression_rows":2,"click_rows":2},
-				{"day":"2026-01-02","channel":%q,"account_id":"act_42","campaign_id":%s,"spend_total":0,"impression_total":0,"click_total":%s,"source_rows":1,"spend_rows":1,"impression_rows":1,"click_rows":%s}]`, spend, channel, secondID, clicks, clickRows)
+				{"day":"2026-01-02","channel":%q,"account_id":%s,"campaign_id":%s,"spend_total":0,"impression_total":0,"click_total":%s,"source_rows":1,"spend_rows":1,"impression_rows":1,"click_rows":%s}]`, spend, channel, account, secondID, clicks, clickRows)
 		}
 	}))
 	defer server.Close()
@@ -140,7 +147,7 @@ func TestTripleWhaleCampaignDaily(t *testing.T) {
 		}
 		wantRejected(t, coverage, day)
 	})
-	for _, name := range []string{"ok", "rounding", "large total", "mismatch", "restated", "empty", "missing control", "source rows", "spend", "impressions", "clicks", "truncated", "duplicate", "new channel", "malformed channel", "missing ID", "null metric", "partial null metric", "fractional count", "control HTTP 400", "grouped HTTP 400"} {
+	for _, name := range []string{"ok", "rounding", "large total", "mismatch", "restated", "empty", "missing control", "source rows", "spend", "impressions", "clicks", "truncated", "duplicate", "new channel", "malformed channel", "missing ID", "missing account", "both missing", "wrong ID type", "null metric", "partial null metric", "fractional count", "control HTTP 400", "grouped HTTP 400"} {
 		t.Run(name, func(t *testing.T) {
 			scenario = name
 			if name == "truncated" {
@@ -156,9 +163,19 @@ func TestTripleWhaleCampaignDaily(t *testing.T) {
 			var rows, coverage whaleRows
 			err := k.read(context.Background(), src, time.Date(2026, 1, 3, 0, 0, 0, 0, time.UTC), 0, map[string]RowWriter{table.Name: &rows, "campaign_days": &coverage})
 			switch name {
-			case "ok", "rounding", "large total", "restated", "new channel":
+			case "ok", "rounding", "large total", "restated", "new channel", "missing ID", "missing account", "both missing":
+				account, campaign := "42", "2"
+				if name == "new channel" {
+					account = "act_42"
+				}
+				if name == "missing account" || name == "both missing" {
+					account = tripleWhaleNone
+				}
+				if name == "missing ID" || name == "both missing" {
+					campaign = tripleWhaleNone
+				}
 				if err != nil || len(rows) != 2 || rows[0]["day"] != day || rows[0]["campaign_id"] != "1" ||
-					rows[1]["campaign_id"] != "2" || rows[0]["account_id"] != "42" ||
+					rows[1]["campaign_id"] != campaign || rows[1]["account_id"] != account || rows[0]["account_id"] != "42" ||
 					rows[0]["currency"] != currency || rows[0]["timezone"] != "UTC" ||
 					rows[0]["spend"] != json.Number(spend) || rows[0]["impressions"] != json.Number("20") ||
 					rows[0]["clicks"] != json.Number("0") || rows[0]["source_rows"] != json.Number("2") ||

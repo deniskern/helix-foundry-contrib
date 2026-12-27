@@ -147,16 +147,30 @@ func (c *tripleWhaleClient) campaignDay(ctx context.Context, day string) ([]map[
 	for i, input := range rows {
 		channel, _ := input["channel"].(string)
 		account, campaign := tripleWhaleID(input["account_id"]), tripleWhaleID(input["campaign_id"])
-		if channel == "facebook-ads" {
+		if (account == "" && input["account_id"] != nil && input["account_id"] != "") ||
+			(campaign == "" && input["campaign_id"] != nil && input["campaign_id"] != "") {
+			return nil, nil, tripleWhaleUnread(what, "a campaign with an invalid account or ID")
+		}
+		if channel == "facebook-ads" && account != "" {
 			account = strings.TrimPrefix(account, "act_")
 			if !tripleWhaleMetaAccount.MatchString(account) {
 				return nil, nil, tripleWhaleUnread(what, "a Meta ad account")
 			}
 		}
-		key := [3]string{channel, account, campaign}
 		if input["day"] != day || !tripleWhaleCampaignID.MatchString(channel) ||
-			!tripleWhaleCampaignID.MatchString(account) || !tripleWhaleCampaignID.MatchString(campaign) || seen[key] {
-			return nil, nil, tripleWhaleUnread(what, "a campaign without its day, channel, account or ID, or one sent twice,")
+			(account != "" && !tripleWhaleCampaignID.MatchString(account)) ||
+			(campaign != "" && !tripleWhaleCampaignID.MatchString(campaign)) {
+			return nil, nil, tripleWhaleUnread(what, "a campaign with an invalid day, channel, account or ID")
+		}
+		if account == "" {
+			account = tripleWhaleNone
+		}
+		if campaign == "" {
+			campaign = tripleWhaleNone
+		}
+		key := [3]string{channel, account, campaign}
+		if seen[key] {
+			return nil, nil, tripleWhaleUnread(what, "a campaign sent twice")
 		}
 		seen[key] = true
 		totals, err := campaignTotals(what, input)
