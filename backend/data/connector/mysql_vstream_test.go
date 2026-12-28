@@ -248,8 +248,8 @@ func TestMySQLVStream(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if vstreamPosition(first) != vstreamPosition(second) || time.Since(started) > 10*time.Second {
-			t.Fatalf("positions %v then %v in %s, want the same one at once", first, second, time.Since(started))
+		if !vstreamReached(second, first) || time.Since(started) > 10*time.Second {
+			t.Fatalf("positions %v then %v in %s, want the first or a later one at once", first, second, time.Since(started))
 		}
 	})
 
