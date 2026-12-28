@@ -490,11 +490,7 @@ func (k *shopifyKind) SyncPass(ctx context.Context, src Source, tables []Table, 
 	}
 	if asked[shopifyFulfillmentLines] {
 		err := c.lines(ctx, fulfillments, write)
-		var alone *TableLimitError
-		if w, ok := rows[shopifyFulfillmentLines].(TableFailer); ok && errors.As(err, &alone) {
-			err = w.FailTable(alone)
-		}
-		if err != nil {
+		if err := failAlone(rows[shopifyFulfillmentLines], err); err != nil {
 			return tables, err
 		}
 	}
@@ -505,11 +501,7 @@ func (k *shopifyKind) SyncPass(ctx context.Context, src Source, tables []Table, 
 			return tables, err
 		}
 		err = c.sessions(ctx, first, shopifyLastCompleteDay(now), write)
-		var alone *TableLimitError
-		if w, ok := rows[shopifySessions].(TableFailer); ok && errors.As(err, &alone) {
-			err = w.FailTable(alone)
-		}
-		if err != nil {
+		if err := failAlone(rows[shopifySessions], err); err != nil {
 			return tables, err
 		}
 	}
@@ -520,6 +512,15 @@ func (k *shopifyKind) SyncPass(ctx context.Context, src Source, tables []Table, 
 		}
 	}
 	return tables, nil
+}
+
+// failAlone hands a table's own limit to its writer, so it fails alone.
+func failAlone(rows RowWriter, err error) error {
+	var alone *TableLimitError
+	if w, ok := rows.(TableFailer); ok && errors.As(err, &alone) {
+		return w.FailTable(alone)
+	}
+	return err
 }
 
 // shopifyOrdersWindow is how far back an app without read_all_orders sees
