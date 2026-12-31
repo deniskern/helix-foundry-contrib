@@ -25,6 +25,7 @@ import (
 	"github.com/helixdb/helix-foundry/backend/host/ports"
 	foundryv1 "github.com/helixdb/helix-foundry/backend/pb/gen/go/helix/foundry/v1"
 	foundrystore "github.com/helixdb/helix-foundry/backend/store"
+	"github.com/helixdb/helix-foundry/backend/workspace/audit"
 )
 
 // foundryStore adds tenants, projects, documents and loads to the ontology
@@ -2902,6 +2903,49 @@ func TestFoundryLoadRPCs(t *testing.T) {
 			t.Fatal("a load another took the place of reads as one to continue")
 		}
 	})
+}
+
+func (s *foundryStore) RenameFoundryOntology(_ context.Context, workspaceID, id, name string) error {
+	o, ok := s.ontologies[id]
+	if !ok || o.WorkspaceID != workspaceID || o.DeletedAt != nil {
+		return foundrystore.ErrNotFound
+	}
+	o.Name = name
+	return nil
+}
+
+func TestFoundryOntologyRename(t *testing.T) {
+	ctx := context.Background()
+	s, store, _ := foundryService(t)
+	resp, err := s.CreateFoundryOntology(ctx, &foundryv1.CreateFoundryOntologyRequest{
+		WorkspaceId: "ws-1", Name: "Trial", TenantId: "tenant-9", ClientToken: "click-1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := resp.GetOntology().GetId()
+	before := store.ontologies[id].AutoRefresh
+	name := " Support "
+	resp, err = s.UpdateFoundryOntology(ctx, &foundryv1.UpdateFoundryOntologyRequest{WorkspaceId: "ws-1", OntologyId: id, Name: &name})
+	if err != nil || resp.GetOntology().GetName() != "Support" || store.ontologies[id].AutoRefresh != before {
+		t.Fatalf("rename = %v, %v", resp.GetOntology().GetName(), err)
+	}
+	e := auditRecorded[foundryv1.FoundryService_UpdateFoundryOntology_FullMethodName]
+	e, err = e.resolved(foundryv1.FoundryService_UpdateFoundryOntology_FullMethodName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ev := e.event(audit.User{ID: "u", Source: audit.UserApp}, (&foundryv1.UpdateFoundryOntologyRequest{WorkspaceId: "ws-1", OntologyId: id, Name: &name}).ProtoReflect())
+	if strings.Join(ev.Details.Changed, ",") != "name" {
+		t.Fatalf("audit changed = %v", ev.Details.Changed)
+	}
+	for _, bad := range []string{"  ", strings.Repeat("a", maxFoundryOntologyNameChars+1)} {
+		off := !before
+		_, err := s.UpdateFoundryOntology(ctx, &foundryv1.UpdateFoundryOntologyRequest{WorkspaceId: "ws-1", OntologyId: id, Name: &bad, AutoRefresh: &off})
+		if status.Code(err) != codes.InvalidArgument || store.ontologies[id].Name != "Support" || store.ontologies[id].AutoRefresh != before {
+			t.Fatalf("name %q: %v", bad, err)
+		}
+	}
 }
 
 func (s *foundryStore) SetFoundryOntologyAutoRefresh(_ context.Context, workspaceID, id string, on bool) error {

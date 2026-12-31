@@ -254,6 +254,12 @@ func scanFoundryOntology(scanner rowScanner) (*model.FoundryOntology, error) {
 	return &o, nil
 }
 
+// RenameFoundryOntology changes a live ontology's name.
+func (s *mysqlDB) RenameFoundryOntology(ctx context.Context, workspaceID, id, name string) error {
+	return execOrNotFound(ctx, s.db, `UPDATE foundry_ontologies SET name=?
+WHERE id=? AND workspace_id=? AND deleted_at IS NULL`, name, id, workspaceID)
+}
+
 // SetFoundryOntologyAutoRefresh turns refresh on or off; off forgets an owed refresh.
 func (s *mysqlDB) SetFoundryOntologyAutoRefresh(ctx context.Context, workspaceID, id string, on bool) error {
 	return execOrNotFound(ctx, s.db, `UPDATE foundry_ontologies

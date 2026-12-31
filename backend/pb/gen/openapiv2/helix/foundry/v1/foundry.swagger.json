@@ -10564,6 +10564,10 @@
         "autoRefresh": {
           "type": "boolean",
           "description": "Whether a changed table reloads the current version by itself."
+        },
+        "name": {
+          "type": "string",
+          "description": "The ontology's new name, 1 to 120 characters once trimmed."
         }
       }
     },

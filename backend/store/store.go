@@ -615,6 +615,7 @@ type Store interface {
 	QueueFoundryReread(ctx context.Context, workspaceID, ontologyID string, classes []string, job *model.FoundryGraphJob,
 		budget model.FoundryGraphBudget, now time.Time) (bool, error)
 	OweFoundryRefreshes(ctx context.Context, workspaceID, connectorID, syncID string, tables []string, refreshEvery time.Duration) error
+	RenameFoundryOntology(ctx context.Context, workspaceID, id, name string) error
 	SetFoundryOntologyAutoRefresh(ctx context.Context, workspaceID, id string, on bool) error
 	SetFoundryGraphJobSources(ctx context.Context, id, workerID string, sources []model.FoundryLoadSource) error
 	MarkFoundryGraphJobTouched(ctx context.Context, id, workerID string) error

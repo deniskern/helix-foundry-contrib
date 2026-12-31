@@ -270,17 +270,28 @@ func (s *Service) DeleteFoundryOntology(ctx context.Context, req *foundryv1.Dele
 	return s.foundryOntologyResponse(ctx, deleted)
 }
 
-// UpdateFoundryOntology turns refresh on or off; off forgets an owed refresh.
+// UpdateFoundryOntology renames the ontology and turns refresh on or off; off
+// forgets an owed refresh.
 // Authz has checked the caller may write the database, which a refresh does.
 func (s *Service) UpdateFoundryOntology(ctx context.Context, req *foundryv1.UpdateFoundryOntologyRequest) (*foundryv1.FoundryOntologyResponse, error) {
 	o, err := s.liveFoundryOntology(ctx, req.GetWorkspaceId(), req.GetOntologyId())
 	if err != nil {
 		return nil, err
 	}
-	if req.AutoRefresh == nil {
-		return nil, status.Error(codes.InvalidArgument, "set auto_refresh to update")
+	name := strings.TrimSpace(req.GetName())
+	switch {
+	case req.AutoRefresh == nil && req.Name == nil:
+		return nil, status.Error(codes.InvalidArgument, "set auto_refresh or name to update")
+	case req.Name != nil && (name == "" || utf8.RuneCountInString(name) > maxFoundryOntologyNameChars):
+		return nil, status.Errorf(codes.InvalidArgument, "name must be 1 to %d characters", maxFoundryOntologyNameChars)
 	}
-	switch err := s.deps.DB.SetFoundryOntologyAutoRefresh(ctx, o.WorkspaceID, o.ID, req.GetAutoRefresh()); {
+	if req.Name != nil {
+		err = s.deps.DB.RenameFoundryOntology(ctx, o.WorkspaceID, o.ID, name)
+	}
+	if err == nil && req.AutoRefresh != nil {
+		err = s.deps.DB.SetFoundryOntologyAutoRefresh(ctx, o.WorkspaceID, o.ID, req.GetAutoRefresh())
+	}
+	switch {
 	case errors.Is(err, foundrystore.ErrNotFound):
 		return nil, status.Error(codes.NotFound, "ontology not found")
 	case err != nil:

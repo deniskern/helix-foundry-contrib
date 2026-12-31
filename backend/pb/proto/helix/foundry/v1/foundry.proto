@@ -2769,6 +2769,8 @@ message UpdateFoundryOntologyRequest {
   string ontology_id = 2;
   // Whether a changed table reloads the current version by itself.
   optional bool auto_refresh = 3;
+  // The ontology's new name, 1 to 120 characters once trimmed.
+  optional string name = 4;
 }
 message CreateFoundryDocumentRequest {
   string workspace_id = 1;

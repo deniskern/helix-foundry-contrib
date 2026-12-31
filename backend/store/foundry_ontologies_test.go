@@ -35,6 +35,24 @@ func sampleOntology(t *testing.T, db store.Store, workspaceID, tag string) *mode
 func TestFoundryOntologies(t *testing.T) {
 	workspaceID := id26("FO-WS")
 
+	t.Run("renames only a live ontology of the workspace", func(t *testing.T) {
+		ctx := context.Background()
+		db := newTestStore(t)
+		o := sampleOntology(t, db, workspaceID, "RN")
+
+		assert.ErrorIs(t, db.RenameFoundryOntology(ctx, id26("FO-WS-other"), o.ID, "Theirs"), store.ErrNotFound)
+		require.NoError(t, db.RenameFoundryOntology(ctx, workspaceID, o.ID, "Support"))
+		require.NoError(t, db.RenameFoundryOntology(ctx, workspaceID, o.ID, "Support"), "the same name again")
+		got, err := db.GetFoundryOntology(ctx, workspaceID, o.ID)
+		require.NoError(t, err)
+		assert.Equal(t, "Support", got.Name)
+		assert.Equal(t, o.TenantID, got.TenantID)
+
+		_, err = testDB.ExecContext(ctx, `UPDATE foundry_ontologies SET deleted_at=NOW(6) WHERE id=?`, o.ID)
+		require.NoError(t, err)
+		assert.ErrorIs(t, db.RenameFoundryOntology(ctx, workspaceID, o.ID, "Gone"), store.ErrNotFound)
+	})
+
 	// A retried create finds the first; a second ontology can't share a database.
 	t.Run("binds each live ontology to its own tenant", func(t *testing.T) {
 		ctx := context.Background()

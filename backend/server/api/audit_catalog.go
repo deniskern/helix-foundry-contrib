@@ -198,7 +198,7 @@ var auditRecorded = map[string]auditEntry{
 		resource: audit.ResourceTypeOntology, id: rq("ontology_id"), name: rs("ontology.name")},
 	foundryv1.FoundryService_UpdateFoundryOntology_FullMethodName: {action: audit.ActionOntologyUpdated, durability: afterSuccess,
 		resource: audit.ResourceTypeOntology, id: rq("ontology_id"), name: rs("ontology.name"),
-		keep: []auditPath{rq("auto_refresh")}, changed: []string{"auto_refresh"}},
+		keep: []auditPath{rq("auto_refresh")}, changed: []string{"name", "auto_refresh"}},
 	foundryv1.FoundryService_CreateOntologyVersion_FullMethodName: {action: audit.ActionOntologyVersionCreated, durability: afterSuccess,
 		resource: audit.ResourceTypeOntologyVersion, id: rs("version.id"), keep: []auditPath{rs("version.version"), rs("version.format")}},
 	foundryv1.FoundryService_SetCurrentOntologyVersion_FullMethodName: {action: audit.ActionOntologyVersionMadeCurrent, durability: afterSuccess,
