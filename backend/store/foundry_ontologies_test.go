@@ -40,17 +40,32 @@ func TestFoundryOntologies(t *testing.T) {
 		db := newTestStore(t)
 		o := sampleOntology(t, db, workspaceID, "RN")
 
-		assert.ErrorIs(t, db.RenameFoundryOntology(ctx, id26("FO-WS-other"), o.ID, "Theirs"), store.ErrNotFound)
-		require.NoError(t, db.RenameFoundryOntology(ctx, workspaceID, o.ID, "Support"))
-		require.NoError(t, db.RenameFoundryOntology(ctx, workspaceID, o.ID, "Support"), "the same name again")
+		support, archive := "Support", "Archive"
+		off := false
+		_, err := testDB.ExecContext(ctx, `UPDATE foundry_ontologies
+SET auto_refresh=TRUE, refresh_due_at=NOW(6) WHERE id=?`, o.ID)
+		require.NoError(t, err)
+
+		assert.ErrorIs(t, db.UpdateFoundryOntologySettings(ctx, id26("FO-WS-other"), o.ID, &support, nil), store.ErrNotFound)
+		require.NoError(t, db.UpdateFoundryOntologySettings(ctx, workspaceID, o.ID, &support, nil))
+		require.NoError(t, db.UpdateFoundryOntologySettings(ctx, workspaceID, o.ID, &support, nil), "the same name again")
 		got, err := db.GetFoundryOntology(ctx, workspaceID, o.ID)
 		require.NoError(t, err)
-		assert.Equal(t, "Support", got.Name)
+		assert.Equal(t, support, got.Name)
+		assert.True(t, got.AutoRefresh)
+		assert.NotNil(t, got.RefreshDueAt)
+
+		require.NoError(t, db.UpdateFoundryOntologySettings(ctx, workspaceID, o.ID, &archive, &off))
+		got, err = db.GetFoundryOntology(ctx, workspaceID, o.ID)
+		require.NoError(t, err)
+		assert.Equal(t, archive, got.Name)
+		assert.False(t, got.AutoRefresh)
+		assert.Nil(t, got.RefreshDueAt)
 		assert.Equal(t, o.TenantID, got.TenantID)
 
 		_, err = testDB.ExecContext(ctx, `UPDATE foundry_ontologies SET deleted_at=NOW(6) WHERE id=?`, o.ID)
 		require.NoError(t, err)
-		assert.ErrorIs(t, db.RenameFoundryOntology(ctx, workspaceID, o.ID, "Gone"), store.ErrNotFound)
+		assert.ErrorIs(t, db.UpdateFoundryOntologySettings(ctx, workspaceID, o.ID, &support, nil), store.ErrNotFound)
 	})
 
 	// A retried create finds the first; a second ontology can't share a database.

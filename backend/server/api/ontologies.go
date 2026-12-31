@@ -278,19 +278,18 @@ func (s *Service) UpdateFoundryOntology(ctx context.Context, req *foundryv1.Upda
 	if err != nil {
 		return nil, err
 	}
-	name := strings.TrimSpace(req.GetName())
+	name := req.Name
+	if name != nil {
+		trimmed := strings.TrimSpace(*name)
+		name = &trimmed
+	}
 	switch {
 	case req.AutoRefresh == nil && req.Name == nil:
 		return nil, status.Error(codes.InvalidArgument, "set auto_refresh or name to update")
-	case req.Name != nil && (name == "" || utf8.RuneCountInString(name) > maxFoundryOntologyNameChars):
+	case name != nil && (*name == "" || utf8.RuneCountInString(*name) > maxFoundryOntologyNameChars):
 		return nil, status.Errorf(codes.InvalidArgument, "name must be 1 to %d characters", maxFoundryOntologyNameChars)
 	}
-	if req.Name != nil {
-		err = s.deps.DB.RenameFoundryOntology(ctx, o.WorkspaceID, o.ID, name)
-	}
-	if err == nil && req.AutoRefresh != nil {
-		err = s.deps.DB.SetFoundryOntologyAutoRefresh(ctx, o.WorkspaceID, o.ID, req.GetAutoRefresh())
-	}
+	err = s.deps.DB.UpdateFoundryOntologySettings(ctx, o.WorkspaceID, o.ID, name, req.AutoRefresh)
 	switch {
 	case errors.Is(err, foundrystore.ErrNotFound):
 		return nil, status.Error(codes.NotFound, "ontology not found")

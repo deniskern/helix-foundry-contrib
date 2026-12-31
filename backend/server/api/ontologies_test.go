@@ -67,7 +67,8 @@ type foundryStore struct {
 	listErr error
 	// tokenMisses is how many client token lookups miss, as a request racing
 	// the same token's commit does.
-	tokenMisses int
+	tokenMisses    int
+	settingsWrites int
 }
 
 // ListFoundryAccessOntologyLimits answers none: accessStore holds those of
@@ -2905,12 +2906,21 @@ func TestFoundryLoadRPCs(t *testing.T) {
 	})
 }
 
-func (s *foundryStore) RenameFoundryOntology(_ context.Context, workspaceID, id, name string) error {
+func (s *foundryStore) UpdateFoundryOntologySettings(_ context.Context, workspaceID, id string, name *string, autoRefresh *bool) error {
+	s.settingsWrites++
 	o, ok := s.ontologies[id]
 	if !ok || o.WorkspaceID != workspaceID || o.DeletedAt != nil {
 		return foundrystore.ErrNotFound
 	}
-	o.Name = name
+	if name != nil {
+		o.Name = *name
+	}
+	if autoRefresh != nil {
+		o.AutoRefresh = *autoRefresh
+		if !*autoRefresh {
+			o.RefreshDueAt = nil
+		}
+	}
 	return nil
 }
 
@@ -2946,18 +2956,29 @@ func TestFoundryOntologyRename(t *testing.T) {
 			t.Fatalf("name %q: %v", bad, err)
 		}
 	}
+	o := store.ontologies[id]
+	o.AutoRefresh = true
+	due := time.Now()
+	o.RefreshDueAt = &due
+	off := false
+	name = "Archive"
+	combined := &foundryv1.UpdateFoundryOntologyRequest{WorkspaceId: "ws-1", OntologyId: id, Name: &name, AutoRefresh: &off}
+	store.settingsWrites = 0
+	resp, err = s.UpdateFoundryOntology(ctx, combined)
+	if err != nil || resp.GetOntology().GetName() != "Archive" || o.AutoRefresh || o.RefreshDueAt != nil {
+		t.Fatalf("combined update = %v, %v", resp.GetOntology(), err)
+	}
+	if store.settingsWrites != 1 {
+		t.Fatalf("combined update made %d writes, want 1", store.settingsWrites)
+	}
+	ev = e.event(audit.User{ID: "u", Source: audit.UserApp}, combined.ProtoReflect())
+	if strings.Join(ev.Details.Changed, ",") != "name,auto_refresh" {
+		t.Fatalf("combined audit changed = %v", ev.Details.Changed)
+	}
 }
 
-func (s *foundryStore) SetFoundryOntologyAutoRefresh(_ context.Context, workspaceID, id string, on bool) error {
-	o, ok := s.ontologies[id]
-	if !ok || o.WorkspaceID != workspaceID || o.DeletedAt != nil {
-		return foundrystore.ErrNotFound
-	}
-	o.AutoRefresh = on
-	if !on {
-		o.RefreshDueAt = nil
-	}
-	return nil
+func (s *foundryStore) SetFoundryOntologyAutoRefresh(ctx context.Context, workspaceID, id string, on bool) error {
+	return s.UpdateFoundryOntologySettings(ctx, workspaceID, id, nil, &on)
 }
 
 func TestFoundryOntologyRefreshSetting(t *testing.T) {

@@ -254,17 +254,17 @@ func scanFoundryOntology(scanner rowScanner) (*model.FoundryOntology, error) {
 	return &o, nil
 }
 
-// RenameFoundryOntology changes a live ontology's name.
-func (s *mysqlDB) RenameFoundryOntology(ctx context.Context, workspaceID, id, name string) error {
-	return execOrNotFound(ctx, s.db, `UPDATE foundry_ontologies SET name=?
-WHERE id=? AND workspace_id=? AND deleted_at IS NULL`, name, id, workspaceID)
+// UpdateFoundryOntologySettings applies the supplied fields together. Turning
+// refresh off forgets an owed refresh; an omitted setting leaves it alone.
+func (s *mysqlDB) UpdateFoundryOntologySettings(ctx context.Context, workspaceID, id string, name *string, autoRefresh *bool) error {
+	return execOrNotFound(ctx, s.db, `UPDATE foundry_ontologies
+SET name=COALESCE(?, name), auto_refresh=COALESCE(?, auto_refresh),
+    refresh_due_at=IF(? = 0, NULL, refresh_due_at)
+WHERE id=? AND workspace_id=? AND deleted_at IS NULL`, name, autoRefresh, autoRefresh, id, workspaceID)
 }
 
-// SetFoundryOntologyAutoRefresh turns refresh on or off; off forgets an owed refresh.
 func (s *mysqlDB) SetFoundryOntologyAutoRefresh(ctx context.Context, workspaceID, id string, on bool) error {
-	return execOrNotFound(ctx, s.db, `UPDATE foundry_ontologies
-SET auto_refresh=?, refresh_due_at=IF(?, refresh_due_at, NULL)
-WHERE id=? AND workspace_id=? AND deleted_at IS NULL`, on, on, id, workspaceID)
+	return s.UpdateFoundryOntologySettings(ctx, workspaceID, id, nil, &on)
 }
 
 // OweFoundryRefreshes marks every live ontology of the workspace with refresh
