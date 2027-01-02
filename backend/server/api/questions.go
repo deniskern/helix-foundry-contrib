@@ -136,6 +136,9 @@ func (s *Service) askFoundryQuestion(ctx context.Context, req *foundryv1.AskFoun
 	case !errors.Is(err, foundrystore.ErrNotFound):
 		return nil, status.Errorf(codes.Internal, "look up question: %v", err)
 	}
+	if err := s.requireAllowance(ctx, o.WorkspaceID); err != nil {
+		return nil, err
+	}
 	loadID := req.GetLoadId()
 	if granted, ok := granteeLoad(ctx); ok {
 		// A grantee asks only the load its grants were checked against.
@@ -332,8 +335,8 @@ func questionScopeToProto(scope foundrymodel.QuestionScope) *foundryv1.FoundryQu
 // asks through, has the workspace's, its spend counted in the workspace's
 // as any grantee's.
 func (s *Service) foundryQuestionLimits(ctx context.Context, workspaceID string, asker *access.Principal) (foundrymodel.FoundryQuestionLimits, error) {
-	a := s.deps.Cfg.Foundry.Ask
 	now := time.Now().UTC()
+	a := s.deps.Cfg.FoundryAt(now).Ask
 	limits := foundrymodel.FoundryQuestionLimits{
 		Since: time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC), CapMicros: a.MonthlyMicros(),
 		PerHour: a.PerHour, Running: a.MaxRunning, GranteePerHour: a.GranteePerHour, GranteeCapMicros: a.GranteeMonthlyMicros(),
@@ -405,10 +408,15 @@ func (s *Service) ListFoundryQuestions(ctx context.Context, req *foundryv1.ListF
 		log.From(ctx).Warn("read whether the workspace's questions are priced; listing them as metered", "workspace", o.WorkspaceID, "err", err)
 	}
 	a := s.deps.Cfg.Foundry.Ask
+	// Priced free, or with no cap of the workspace's nor of a grantee's own, no
+	// monthly budget binds the questions, which unmetered says; 0 an hour is no
+	// hourly limit. A grantee only the workspace's month binds reads a month of
+	// 0, metered: what the workspace may spend isn't its to see.
+	unmetered = unmetered || budget == foundrymodel.NoCap && limits.CapMicros == foundrymodel.NoCap
 	resp := &foundryv1.ListFoundryQuestionsResponse{NextPageToken: next, Budget: &foundryv1.FoundryQuestionBudget{
-		MonthlyUsdMicros: budget, SpentUsdMicros: spend.SpentMicros, ReservedUsdMicros: spend.ReservedMicros,
+		MonthlyUsdMicros: int64(max(budget, 0)), SpentUsdMicros: spend.SpentMicros, ReservedUsdMicros: spend.ReservedMicros,
 		QuestionUsdMicros: a.MaxMicros(), MaxSteps: int32(a.MaxSteps), MaxWallSecs: int32(a.MaxWallSecs),
-		ConcurrentLimit: int32(limits.Running), HourlyLimit: int32(hourly), Unmetered: unmetered,
+		ConcurrentLimit: int32(limits.Running), HourlyLimit: int32(max(hourly, 0)), Unmetered: unmetered,
 	}}
 	for _, q := range questions {
 		listed := *q

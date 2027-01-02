@@ -17,6 +17,7 @@ import { connectionName } from "./data";
 import { storedDashboard } from "./dashboards";
 import { liveKey } from "./access";
 import { invitations, manages } from "./workspaces";
+import { gmailSignInId } from "./gmail";
 
 // The workspace audit log, as the backend's ListFoundryAuditEvents and
 // ExportFoundryAuditEvents serve it (backend/server/api/audit_list.go over
@@ -95,6 +96,7 @@ const AREAS: Record<AreaKey, true> = {
   slack: true,
   settings: true,
   audit: true,
+  gmail: true,
 };
 const RESOURCES: Record<ResourceKey, true> = {
   workspace: true,
@@ -133,6 +135,7 @@ const RESOURCES: Record<ResourceKey, true> = {
   relay: true,
   relay_link: true,
   ontology_plan: true,
+  gmail_account: true,
 };
 const ACTOR_KINDS: Record<ActorKindKey, true> = {
   user: true,
@@ -280,7 +283,7 @@ const append = (workspaceId: string, c: Change, ms = Date.now()) =>
   insert(workspaceId, { ...c, id: ulid(ms), area: AREA_OF.get(c.action)! });
 
 /** Records a change made through the API as the signed-in user, from the app. */
-const recordChange = (
+export const recordChange = (
   workspaceId: string,
   userId: string,
   c: Omit<Change, "actor">,
@@ -1780,6 +1783,20 @@ const RECORDED: Record<
       resourceType: "agent_key",
       resourceId: req.params.id!,
       resourceName: name,
+    });
+  },
+  // A person's own Gmail: by its sign-in's id, never its address.
+  [`POST ${W}/gmail:finish`]: (req) => () => ({
+    action: "gmail_connected",
+    resourceType: "gmail_account",
+    resourceId: gmailSignInId(req.params.workspaceId!, req.principal.user.id)!,
+  }),
+  [`DELETE ${W}/gmail`]: (req) => {
+    const was = gmailSignInId(req.params.workspaceId!, req.principal.user.id);
+    return () => ({
+      action: "gmail_disconnected",
+      resourceType: "gmail_account",
+      resourceId: was!,
     });
   },
   [`POST ${W}/document-sets`]: () => (body) => ({

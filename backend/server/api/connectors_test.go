@@ -30,7 +30,6 @@ import (
 	"github.com/helixdb/helix-foundry/backend/config"
 	"github.com/helixdb/helix-foundry/backend/data/connector"
 	"github.com/helixdb/helix-foundry/backend/host/ports"
-	foundryplan "github.com/helixdb/helix-foundry/backend/host/ports/plan"
 	foundryv1 "github.com/helixdb/helix-foundry/backend/pb/gen/go/helix/foundry/v1"
 	"github.com/helixdb/helix-foundry/backend/pkg/secretbox"
 )
@@ -315,6 +314,7 @@ func mysqlConfig(password string) *foundryv1.ConnectorConfig {
 var (
 	freePlan = &stubFoundryPlans{}
 	proPlan  = &stubFoundryPlans{status: held("pro")}
+	maxPlan  = &stubFoundryPlans{status: held("max")}
 )
 
 func TestListConnectorsWithUnknownStoredKind(t *testing.T) {
@@ -386,12 +386,14 @@ func TestFoundryConnectorRPCs(t *testing.T) {
 		}
 	})
 
-	// The plan is checked before anything is dialed with the customer's credential.
-	t.Run("refuses a pro kind on a free workspace without dialing", func(t *testing.T) {
-		s, store, _ := connectorService(t, "http://unused", freePlan)
+	// The deployment's list is checked before anything is dialed with the
+	// customer's credential, and no plan opens a kind it leaves out.
+	t.Run("refuses a kind switched off without dialing", func(t *testing.T) {
+		s, store, _ := connectorService(t, "http://unused", maxPlan)
+		s.deps.ConnectorCatalog = s.deps.ConnectorCatalog.Offering([]string{"stripe"})
 		_, err := s.CreateConnector(ctx, &foundryv1.CreateConnectorRequest{WorkspaceId: "ws-1", Name: "Orders", Config: mysqlConfig("helix")})
-		if status.Code(err) != codes.FailedPrecondition || foundryReason(err) != "FOUNDRY_PRO_REQUIRED" {
-			t.Fatalf("CreateConnector error = %v, want FOUNDRY_PRO_REQUIRED", err)
+		if status.Code(err) != codes.FailedPrecondition || foundryReason(err) != "" || status.Convert(err).Message() != "MySQL connections are switched off here" {
+			t.Fatalf("CreateConnector error = %v, want the kind switched off", err)
 		}
 		if len(store.rows) != 0 {
 			t.Fatalf("stored %d connectors", len(store.rows))
@@ -561,20 +563,6 @@ func TestFoundryConnectorRPCs(t *testing.T) {
 		}
 	})
 
-	t.Run("lists pro kinds as unavailable on a free workspace", func(t *testing.T) {
-		s, _, _ := connectorService(t, "http://unused", freePlan)
-		resp, err := s.ListConnectorKinds(ctx, &foundryv1.ListConnectorKindsRequest{WorkspaceId: "ws-1"})
-		if err != nil {
-			t.Fatal(err)
-		}
-		available := map[string]bool{}
-		for _, k := range resp.GetKinds() {
-			available[k.GetKind()] = k.GetAvailable()
-		}
-		if !available["stripe"] || !available["workos"] || !available["posthog"] || available["postgres"] || available["mysql"] {
-			t.Fatalf("availability = %v", available)
-		}
-	})
 }
 
 // A running sync carries its attempt's progress and no due time: the time
@@ -783,18 +771,24 @@ func TestFoundryConnectorSyncRPCs(t *testing.T) {
 			t.Fatalf("the sync is %s, want still queued", got)
 		}
 	})
-	// A workspace that dropped to Free cannot queue database syncs.
-	t.Run("refuses to queue a pro kind on a free workspace", func(t *testing.T) {
-		plans := &stubFoundryPlans{status: held("pro")}
-		s, _, _ := connectorService(t, "http://unused", plans)
+	// A connector of a kind switched off stays, and says why it can't sync.
+	t.Run("refuses to queue a sync of a kind switched off", func(t *testing.T) {
+		s, _, _ := connectorService(t, "http://unused", freePlan)
 		created, err := s.CreateConnector(ctx, &foundryv1.CreateConnectorRequest{WorkspaceId: "ws-1", Name: "Orders", Config: mysqlConfig("helix")})
 		if err != nil {
 			t.Fatal(err)
 		}
-		plans.status = held("free")
-		_, err = s.SyncConnector(ctx, &foundryv1.SyncConnectorRequest{WorkspaceId: "ws-1", Id: created.GetConnector().GetId()})
-		if foundryReason(err) != "FOUNDRY_PRO_REQUIRED" {
-			t.Fatalf("SyncConnector error = %v, want FOUNDRY_PRO_REQUIRED", err)
+		id := created.GetConnector().GetId()
+		s.deps.ConnectorCatalog = s.deps.ConnectorCatalog.Offering([]string{"stripe"})
+		_, err = s.SyncConnector(ctx, &foundryv1.SyncConnectorRequest{WorkspaceId: "ws-1", Id: id})
+		if status.Code(err) != codes.FailedPrecondition || !strings.Contains(status.Convert(err).Message(), "switched off") {
+			t.Fatalf("SyncConnector error = %v, want the kind switched off", err)
+		}
+		if got, err := s.GetConnector(ctx, &foundryv1.GetConnectorRequest{WorkspaceId: "ws-1", Id: id}); err != nil || got.GetConnector().GetKind() != "mysql" {
+			t.Fatalf("GetConnector = (%v, %v), want it still shown", got, err)
+		}
+		if _, err := s.DeleteConnector(ctx, &foundryv1.DeleteConnectorRequest{WorkspaceId: "ws-1", Id: id}); err != nil {
+			t.Fatalf("DeleteConnector = %v, want it deleted", err)
 		}
 	})
 	t.Run("refuses to delete a connector while its sync is live", func(t *testing.T) {
@@ -1543,115 +1537,37 @@ func TestFoundryConnectorSchedules(t *testing.T) {
 			t.Fatalf("tables = %+v", tables)
 		}
 	})
-	// Each kind names the cheapest plan that unlocks it, so the website can offer it.
-	t.Run("lists each kind with its lowest plan", func(t *testing.T) {
-		s, _, _ := connectorService(t, "http://unused", freePlan)
-		resp, err := s.ListConnectorKinds(ctx, &foundryv1.ListConnectorKindsRequest{WorkspaceId: "ws-1"})
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, k := range resp.GetKinds() {
-			wantPlan, wantAvailable := "free", true
-			if slices.Contains([]string{"postgres", "mysql", "s3", "sqlserver", "snowflake", "bigquery", "clickhouse", "mongodb", "oracle", "redshift", "databricks", "sap_hana", "convex", "rest"}, k.GetKind()) {
-				wantPlan, wantAvailable = "pro", false
-			}
-			if k.GetPlanCode() != wantPlan || k.GetAvailable() != wantAvailable || k.GetRequiresPro() != !wantAvailable {
-				t.Fatalf("kind = %+v", k)
-			}
-		}
-		// The default plans sell every kind, so none is left out.
-		if got, want := len(resp.GetKinds()), len(connector.KindNames()); got != want {
-			t.Fatalf("listed %d kinds, want every one of %d", got, want)
-		}
-	})
 }
 
-// A kind no plan of the deployment includes is left out of the list, since
-// no upgrade would unlock it; a kind only Pro includes stays, naming Pro.
-// A local or team install's one plan holds every kind, so it lists them all.
-func TestListConnectorKindsByPlans(t *testing.T) {
-	ctx := context.Background()
-	listed := func(t *testing.T, s *Service) map[string]*foundryv1.ConnectorKind {
+// The kinds are the deployment's, in the catalog's order: every plan lists the
+// same ones, each open, and one the deployment leaves out isn't listed.
+func TestListConnectorKinds(t *testing.T) {
+	names := func(t *testing.T, plans ports.Plans, offered []string) []string {
 		t.Helper()
-		resp, err := s.ListConnectorKinds(ctx, &foundryv1.ListConnectorKindsRequest{WorkspaceId: "ws-1"})
+		s, _, _ := connectorService(t, "http://unused", plans)
+		s.deps.ConnectorCatalog = s.deps.ConnectorCatalog.Offering(offered)
+		resp, err := s.ListConnectorKinds(context.Background(), &foundryv1.ListConnectorKindsRequest{WorkspaceId: "ws-1"})
 		if err != nil {
 			t.Fatal(err)
 		}
-		kinds := map[string]*foundryv1.ConnectorKind{}
+		var names []string
 		for _, k := range resp.GetKinds() {
-			kinds[k.GetKind()] = k
+			if !k.GetAvailable() {
+				t.Fatalf("kind = %+v, want it open", k)
+			}
+			names = append(names, k.GetKind())
 		}
-		return kinds
+		return names
 	}
-	catalogOf := func(t *testing.T, plans []config.PlanConfig) *foundryplan.Catalog {
-		t.Helper()
-		c, err := foundryplan.NewCatalog(plans, connector.KindNames())
-		if err != nil {
-			t.Fatal(err)
+	for held, plans := range map[string]ports.Plans{"free": freePlan, "pro": proPlan, "max": maxPlan, "none sold": nil,
+		"unreadable": &stubFoundryPlans{err: errors.New("autumn down")}} {
+		if got := names(t, plans, config.ConnectorKinds()); !slices.Equal(got, config.ConnectorKinds()) {
+			t.Fatalf("%s lists %v, want every kind", held, got)
 		}
-		return c
+		if got := names(t, plans, []string{"postgres", "stripe"}); !slices.Equal(got, []string{"stripe", "postgres"}) {
+			t.Fatalf("%s lists %v, want the two offered", held, got)
+		}
 	}
-
-	t.Run("leaves out a kind on no plan", func(t *testing.T) {
-		unsold := []string{"meta_ads", "google_ads", "amazon_seller"}
-		plans := config.DefaultPlans()
-		plans[1].AutumnPlanID, plans[2].AutumnPlanID = "foundry-pro", "foundry-max"
-		for i := range plans {
-			plans[i].Kinds = slices.DeleteFunc(slices.Clone(plans[i].Kinds), func(k string) bool { return slices.Contains(unsold, k) })
-		}
-		for _, p := range []*stubFoundryPlans{freePlan, proPlan, {status: foundryplan.Status{Plan: catalogOf(t, plans).Get("max")}}} {
-			s, _, _ := connectorService(t, "http://unused", p)
-			s.deps.Catalog = catalogOf(t, plans)
-			kinds := listed(t, s)
-			for _, k := range unsold {
-				if kinds[k] != nil {
-					t.Fatalf("%s listed as %+v, want left out", k, kinds[k])
-				}
-			}
-			if got, want := len(kinds), len(connector.KindNames())-len(unsold); got != want {
-				t.Fatalf("listed %d kinds, want %d", got, want)
-			}
-		}
-	})
-
-	t.Run("lists a kind on Pro only with its plan", func(t *testing.T) {
-		plans := config.DefaultPlans()
-		plans[1].AutumnPlanID, plans[2].AutumnPlanID = "foundry-pro", "foundry-max"
-		// Pro and Max share one list of kinds, so Max takes a copy.
-		plans[2].Kinds = slices.DeleteFunc(slices.Clone(plans[2].Kinds), func(k string) bool { return k == "convex" })
-		for _, tc := range []struct {
-			held      *stubFoundryPlans
-			available bool
-		}{{freePlan, false}, {proPlan, true}} {
-			s, _, _ := connectorService(t, "http://unused", tc.held)
-			s.deps.Catalog = catalogOf(t, plans)
-			k := listed(t, s)["convex"]
-			if k == nil || k.GetPlanCode() != "pro" || !k.GetRequiresPro() || k.GetAvailable() != tc.available {
-				t.Fatalf("convex = %+v, want pro, requires Pro, available %v", k, tc.available)
-			}
-		}
-	})
-
-	// The local and team installs' plan (cmd/foundry/foundry.yaml), which
-	// config's local mode requires to hold every kind of the default plans,
-	// and the default plans hold every kind there is.
-	t.Run("a local install's one plan lists every kind", func(t *testing.T) {
-		defaults := config.DefaultPlans()
-		every := defaults[len(defaults)-1].Kinds
-		for _, k := range connector.KindNames() {
-			if !slices.Contains(every, k) {
-				t.Fatalf("the default plans leave out %s", k)
-			}
-		}
-		s, _, _ := connectorService(t, "http://unused", nil)
-		s.deps.Catalog = catalogOf(t, []config.PlanConfig{{Code: "local", DisplayName: "Local", Kinds: slices.Clone(every)}})
-		kinds := listed(t, s)
-		for _, name := range connector.KindNames() {
-			if k := kinds[name]; k == nil || k.GetPlanCode() != "local" || k.GetRequiresPro() || !k.GetAvailable() {
-				t.Fatalf("%s = %+v, want listed on Local, available", name, k)
-			}
-		}
-	})
 }
 
 // Databuddy's settings store its websites and days of history, 90 unless
@@ -2499,6 +2415,54 @@ func TestEbayKeepsItsSeller(t *testing.T) {
 	}
 	if err := change("", time.Now().AddDate(0, -1, 0).UTC().Format(time.DateOnly)); err != nil {
 		t.Fatalf("an edit that keeps the credential: %v", err)
+	}
+}
+
+// An Amazon connection keeps rows that don't say whose they are, so an edit
+// takes new secrets of its own app and refuses another region or app, which
+// may be another seller's, whether or not it comes with secrets of its own.
+func TestAmazonKeepsItsRegionAndApp(t *testing.T) {
+	s, store, _ := connectorService(t, "http://unused", proPlan)
+	kind, err := connector.NewCatalog(connector.DefaultEndpoints(), connector.Guard{}, connector.S3Options{}, connector.EventsOptions{}).Kind("amazon_seller")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.deps.ConnectorCatalog = connector.NewCatalogOf(offlineKind{kind})
+	config := func(region, app, secret, token string) *foundryv1.ConnectorConfig {
+		return &foundryv1.ConnectorConfig{Kind: &foundryv1.ConnectorConfig_AmazonSeller{AmazonSeller: &foundryv1.AmazonSellerConnectorConfig{
+			Region: region, ClientId: "amzn1.application-oa2-client." + app, ClientSecret: secret, RefreshToken: token}}}
+	}
+	secret, token := "amzn1.oa2-cs.v1."+"one", "Atzr|"+"one"
+	created, err := s.CreateConnector(t.Context(), &foundryv1.CreateConnectorRequest{WorkspaceId: "ws-1", Name: "Amazon", Config: config("eu", "app1", secret, token)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := created.GetConnector().GetId()
+	change := func(c *foundryv1.ConnectorConfig) error {
+		_, err := s.UpdateConnector(t.Context(), &foundryv1.UpdateConnectorRequest{WorkspaceId: "ws-1", Id: id, Config: c})
+		return err
+	}
+	before := string(store.rows[id].Config)
+	for name, other := range map[string]*foundryv1.ConnectorConfig{
+		"another region":              config("na", "app1", secret, token),
+		"another app":                 config("eu", "app2", secret, token),
+		"another app, no new secrets": config("eu", "app2", "", ""),
+		"another region, no secrets":  config("na", "app1", "", ""),
+	} {
+		if err := change(other); status.Code(err) != codes.InvalidArgument || !strings.Contains(err.Error(), "create a new connection to change the Amazon region or app") {
+			t.Fatalf("%s: %v", name, err)
+		}
+	}
+	if string(store.rows[id].Config) != before {
+		t.Fatal("a refused edit changed the settings")
+	}
+	for name, same := range map[string]*foundryv1.ConnectorConfig{
+		"rotated secrets":    config("eu", "app1", "amzn1.oa2-cs.v1."+"two", "Atzr|"+"two"),
+		"the stored secrets": config("eu", "app1", "", ""),
+	} {
+		if err := change(same); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
 	}
 }
 

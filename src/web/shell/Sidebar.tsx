@@ -15,6 +15,8 @@ import { Link, useLocation } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { PanelRight, SquarePen, X } from "lucide-react";
 import { FOUNDER } from "../../shared/deployment";
+import { useAllowance } from "../areas/workspace/allowance";
+import { PlanLine, usePlanEnded } from "../areas/workspace/plan-ended";
 import {
   SkeletonText,
   Splitter,
@@ -269,7 +271,9 @@ function PreviewHost({
  */
 export function SidebarCards() {
   const { id, onboarding, grantee, role } = useWorkspace(),
-    watching = useWatchedJobs(id).length > 0;
+    watching = useWatchedJobs(id).length > 0,
+    // Across the top of the page, the banner says what to do meanwhile.
+    usedUp = !!useAllowance().words;
   // A subgraph plan waiting for a person shows in the dock too: from the
   // ontology list the app has read (ontologyQueries.list's key), never
   // read for this alone.
@@ -293,6 +297,7 @@ export function SidebarCards() {
           </Suspense>
         </ChromeBoundary>
       )}
+      {!usedUp && <PlanLine />}
     </>
   );
 }
@@ -543,8 +548,14 @@ export function Sidebar({
           ),
     hovers = useMedia("(hover: hover) and (pointer: fine)"),
     [previewsOn] = usePreviewsSetting(),
+    ended = usePlanEnded(),
     sections = onboarding
-      ? onboardingNav
+      ? [
+          ...onboardingNav,
+          // What the wizard connected, once the plan has ended and the
+          // wizard is no way to it.
+          ...primaryNav.filter((n) => ended && n.id === "data" && shows(n.id)),
+        ]
       : (grantee ? granteeNav : primaryNav).filter((n) => shows(n.id)),
     settings = secondaryNav.map((n) => ({ ...n, to: settingsTo })),
     previews = usePagePreviews(

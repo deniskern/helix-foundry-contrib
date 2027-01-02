@@ -7,7 +7,6 @@ import type { FoundryDocument, FoundryDocumentSet } from "@/shared/wfe";
 import * as rules from "../../mock/event-pieces";
 import type { MockReply } from "../../mock/http";
 import { routes } from "../../mock/routes";
-import { systemSpend } from "../../mock/routes/documents";
 import { sendPieces } from "../../mock/routes/event-sources";
 import { config, db, resetState } from "../../mock/state";
 
@@ -684,21 +683,13 @@ describe("an API source in the Data routes", () => {
       ).toEqual({
         kind: "events",
         displayName: "API source",
-        requiresPro: false,
-        available: true,
         // Only the kinds Pipes signs in to do.
         signIn: false,
       });
     const made = ok(
       await call("POST", `${base(GLOBEX)}/connectors`, {
         name: " Orders ",
-        // Fields are learned from pieces, never taken from a request.
-        config: {
-          events: {
-            description: "  One order line  ",
-            fields: [{ name: "x", type: "string" }],
-          },
-        },
+        config: { events: { description: "  One order line  " } },
       }),
     );
     expect(made.connector).toMatchObject({
@@ -722,6 +713,133 @@ describe("an API source in the Data routes", () => {
       }),
     ]);
   });
+
+  it("declares its fields when it is made, which its pieces must then fit", async () => {
+    const { connector: c } = ok(
+      await call("POST", `${base(ACME)}/connectors`, {
+        name: "Incidents",
+        config: {
+          events: {
+            fields: [
+              { name: "title", type: "string" },
+              { name: "severity", type: "number" },
+              { name: "owner", type: "null" },
+            ],
+          },
+        },
+      }),
+    );
+    const held = async () =>
+      ok(await call("GET", `${base(ACME)}/connectors/${c.id}`)).connector.config
+        .events.fields;
+    expect(await held()).toEqual([
+      { name: "owner", type: "null" },
+      { name: "severity", type: "number" },
+      { name: "title", type: "string" },
+    ]);
+    // A piece of another type is refused; one with a new field adds it, and
+    // the undecided one takes its first value's type.
+    const incident = (data: object) => send(c.id, [{ id: "inc-1", data }]);
+    expect(refusal(incident({ severity: "high" }))).toMatchObject({
+      status: 400,
+      message: expect.stringContaining("severity"),
+    });
+    expect(await held()).toHaveLength(3);
+    ok(incident({ title: "Latency", owner: { team: "web" }, resolved: false }));
+    expect(await held()).toEqual([
+      { name: "owner", type: "object" },
+      { name: "resolved", type: "boolean" },
+      { name: "severity", type: "number" },
+      { name: "title", type: "string" },
+    ]);
+  });
+
+  it("changes declared fields until something is sent, never after", async () => {
+    const { connector: c } = ok(
+      await call("POST", `${base(ACME)}/connectors`, {
+        name: "Incidents",
+        config: { events: { fields: [{ name: "title", type: "string" }] } },
+      }),
+    );
+    const update = (fields: object[]) =>
+      call("PATCH", `${base(ACME)}/connectors/${c.id}`, {
+        config: { events: { fields } },
+      });
+    const next = [{ name: "name", type: "string" }];
+    expect(ok(await update(next)).connector.config.events.fields).toEqual(next);
+    sent(c.id, [{ id: "1", data: { name: "a" } }]);
+    // The same ones again change nothing; others are refused.
+    ok(await update(next));
+    const refused = await update([{ name: "title", type: "string" }]);
+    expect(refused.status).toBe(400);
+    expect(
+      ok(await call("GET", `${base(ACME)}/connectors/${c.id}`)).connector.config
+        .events.fields,
+    ).toEqual(next);
+  });
+
+  it("keeps the field its pieces' ids come from, changed at any time", async () => {
+    const { connector: c } = ok(
+      await call("POST", `${base(ACME)}/connectors`, {
+        name: "Incidents",
+        config: { events: { idField: "incident_id" } },
+      }),
+    );
+    expect(c.config.events.idField).toBe("incident_id");
+    sent(c.id, [{ id: "1", data: { name: "a" } }]);
+    const update = (events: object) =>
+      call("PATCH", `${base(ACME)}/connectors/${c.id}`, { config: { events } });
+    for (const idField of ["id", "", "sku"])
+      expect(
+        ok(await update({ idField })).connector.config.events,
+      ).toMatchObject({
+        idField,
+        fields: [{ name: "name", type: "string" }],
+      });
+    expect(
+      ok(await update({ description: "One" })).connector.config.events.idField,
+    ).toBe("sku");
+    expect(refusal(await update({ idField: "received_at" }))).toMatchObject({
+      status: 400,
+      message: expect.stringContaining("received_at"),
+    });
+  });
+
+  it.each([
+    ["an unknown type", [{ name: "a", type: "date" }], "use string, number"],
+    ["no name", [{ name: "", type: "string" }], "1 to 64 bytes"],
+    ["a column", [{ name: "received_at", type: "string" }], "received_at"],
+    [
+      "one twice",
+      [
+        { name: "a", type: "string" },
+        { name: "a", type: "number" },
+      ],
+      '"a" is declared twice',
+    ],
+    [
+      "201 fields",
+      Array.from({ length: 201 }, (_, i) => ({ name: `f${i}`, type: "null" })),
+      "a source may have 200 fields; this one declares 201",
+    ],
+  ])(
+    "refuses %s among declared fields, and makes nothing",
+    async (_, fields, why) => {
+      const reply = await call("POST", `${base(ACME)}/connectors`, {
+        name: "Refused",
+        config: { events: { fields } },
+      });
+      expect(reply.status).toBe(400);
+      expect(JSON.stringify(reply.body)).toContain(
+        JSON.stringify(why).slice(1, -1),
+      );
+      expect(
+        ok(await call("GET", `${base(ACME)}/connectors`)).connectors.map(
+          (c: { name: string }) => c.name,
+        ),
+      ).not.toContain("Refused");
+    },
+  );
 
   it("refuses a long description, a taken name and a 21st source", async () => {
     expect(
@@ -1531,6 +1649,7 @@ describe("an API source's text field", () => {
     const c = await replies();
     expect(c.config).toEqual({
       events: {
+        idField: "",
         description: "A support reply",
         fields: [{ name: "reply", type: "string" }],
         textField: "reply",
@@ -1577,6 +1696,7 @@ describe("an API source's text field", () => {
       ok(await patch(c.id, { description: "A reply we sent" })).connector.config
         .events,
     ).toEqual({
+      idField: "",
       description: "A reply we sent",
       fields: [{ name: "reply", type: "string" }],
       textField: "reply",
@@ -1593,7 +1713,8 @@ describe("an API source's text field", () => {
         refusal(await call("PATCH", `${base()}/connectors/${c.id}`, body)),
       ).toEqual({
         status: 400,
-        message: "set a name, description or text field to update",
+        message:
+          "set a name, description, text field, id field or fields to update",
         reason: undefined,
       });
     expect(
@@ -1781,8 +1902,6 @@ describe("an API source's Pieces set", () => {
         maxDocuments: 500,
         connectorName: "Replies",
         connectorKind: "events",
-        monthSystemUsdMicros: "0",
-        maxMonthSystemUsdMicros: "5000000",
         paused: false,
         overCap: "0",
       },
@@ -1926,19 +2045,15 @@ describe("an API source's Pieces set", () => {
     expect(padded.size).toBe(4);
   });
 
-  it("pauses while its allowance is spent, and catches up at the next sync with room", async () => {
+  it("pauses while the workspace's AI is used up, and catches up at the next sync once there is more", async () => {
     const c = await replies();
     sent(c.id, [reply("a", "A")]);
     later(1000);
     const set = (await piecesSet(c.id))!;
     const before = await documentsOf(set.id);
 
-    Object.assign(config, { eventSetAllowanceSpent: true });
-    expect((await piecesSet(c.id))!.connector).toMatchObject({
-      monthSystemUsdMicros: "5000000",
-      maxMonthSystemUsdMicros: "5000000",
-      paused: true,
-    });
+    Object.assign(config, { aiUsedPermille: 1000 });
+    expect((await piecesSet(c.id))!.connector).toMatchObject({ paused: true });
     sent(c.id, [reply("a", "A2"), reply("b", "B")]);
     later(1000);
     // Its table merges as ever; its documents are neither added, changed
@@ -1946,11 +2061,8 @@ describe("an API source's Pieces set", () => {
     expect((await connector(c.id)).tables[0].rowCount).toBe("2");
     expect(await documentsOf(set.id)).toEqual(before);
 
-    Object.assign(config, { eventSetAllowanceSpent: false });
-    expect((await piecesSet(c.id))!.connector).toMatchObject({
-      monthSystemUsdMicros: "0",
-      paused: false,
-    });
+    Object.assign(config, { aiUsedPermille: 999 });
+    expect((await piecesSet(c.id))!.connector).toMatchObject({ paused: false });
     ok(await call("POST", `${base()}/connectors/${c.id}:sync`, {}));
     later(1000);
     const caught = byPiece(await documentsOf(set.id));
@@ -1959,14 +2071,14 @@ describe("an API source's Pieces set", () => {
 
     // A text field cleared while paused still empties the set: removing
     // spends nothing.
-    Object.assign(config, { eventSetAllowanceSpent: true });
+    Object.assign(config, { aiUsedPermille: 1000 });
     ok(await patch(c.id, { textField: "" }));
     later(1000);
     expect((await piecesSet(c.id))!.documents).toBe(0);
   });
 
   it("never pauses a set that holds no documents: its first sync writes them", async () => {
-    Object.assign(config, { eventSetAllowanceSpent: true });
+    Object.assign(config, { aiUsedPermille: 1000 });
     const c = await replies();
     sent(c.id, [reply("a", "A")]);
     later(1000);
@@ -1995,7 +2107,7 @@ describe("an API source's Pieces set", () => {
     sent(c.id, [reply("a", "A", { body: "Body A" })]);
     later(1000);
     const set = (await piecesSet(c.id))!;
-    Object.assign(config, { eventSetAllowanceSpent: true });
+    Object.assign(config, { aiUsedPermille: 1000 });
     expect((await piecesSet(c.id))!.connector).toMatchObject({ paused: true });
     // A send's sync is no one's: paused.
     sent(c.id, [reply("b", "B", { body: "Body B" })]);
@@ -2018,7 +2130,7 @@ describe("an API source's Pieces set", () => {
     ]);
   });
 
-  it("has no allowance for another kind's set", async () => {
+  it("never pauses another kind's set", async () => {
     const g = ok(
       await call("POST", `${base()}/connectors`, {
         name: "Team Granola",
@@ -2027,7 +2139,7 @@ describe("an API source's Pieces set", () => {
     ).connector;
     ok(await call("POST", `${base()}/connectors/${g.id}:sync`, {}));
     later(3000);
-    Object.assign(config, { eventSetAllowanceSpent: true });
+    Object.assign(config, { aiUsedPermille: 1000 });
     const notes = (await piecesSet(g.id))!;
     expect(notes.connector).toEqual({
       connectorId: g.id,
@@ -2035,7 +2147,6 @@ describe("an API source's Pieces set", () => {
       maxDocuments: 1000,
       connectorName: "Team Granola",
       connectorKind: "granola",
-      monthSystemUsdMicros: "0",
       paused: false,
       overCap: "0",
     });
@@ -2303,24 +2414,17 @@ describe("a Clay source beside API sources", () => {
       });
   });
 
-  it("spends the API sources' allowance, which Settings › Usage sums", async () => {
+  it("pauses with the workspace's AI, as an API source's set", async () => {
     const c = await clay("Companies", { textField: "summary" });
     sent(c.id, [{ id: "acme.example", data: { summary: "Makes anvils." } }]);
     later(1000);
     const set = (await piecesSet(c.id))!;
     expect(set.connector).toMatchObject({
       connectorKind: "clay",
-      maxMonthSystemUsdMicros: "5000000",
-      monthSystemUsdMicros: "0",
+      paused: false,
     });
-    Object.assign(config, { eventSetAllowanceSpent: true });
-    expect((await piecesSet(c.id))!.connector).toMatchObject({
-      monthSystemUsdMicros: "5000000",
-      paused: true,
-    });
-    // The workspace's API sources' spend holds the Clay source's.
-    expect(systemSpend("ws_acme", "events")).toBe(5_000_000);
-    expect(systemSpend("ws_acme", "clay")).toBe(5_000_000);
+    Object.assign(config, { aiUsedPermille: 1000 });
+    expect((await piecesSet(c.id))!.connector).toMatchObject({ paused: true });
   });
 
   it("refuses its Pieces set among a generation's sets, as an API source's", async () => {

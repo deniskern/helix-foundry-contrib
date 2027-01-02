@@ -4,8 +4,10 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Check,
   CircleCheck,
+  Gauge,
   KeyRound,
   LoaderCircle,
+  RotateCcw,
   Sparkles,
   TriangleAlert,
   type LucideIcon,
@@ -34,6 +36,9 @@ import { sentence, errorText } from "../../api";
 import { paths } from "../../paths";
 import { canManage, useWorkspace } from "../../ui";
 import { SettingsLinked } from "../workspace/ai-gate";
+import { AllowanceStopped } from "../workspace/allowance";
+import { stoppedByAllowance } from "../workspace/usage";
+import { usePlanEnded } from "../workspace/plan-ended";
 import { DASHBOARD_URL } from "../workspace/members";
 import {
   isRetrying,
@@ -99,7 +104,7 @@ export function GenerationBadge({
 }
 
 /** Why a retrying generation's last attempt failed, and when it runs next. */
-export function retryText(g: OntologyGeneration, now: number) {
+function retryText(g: OntologyGeneration, now: number) {
   const reason = g.error ? sentence(g.error) : "The last attempt failed.",
     minutes = Math.ceil((Date.parse(g.nextAttemptAt || "") - now) / 60_000);
   return `${reason} Next attempt ${
@@ -109,6 +114,32 @@ export function retryText(g: OntologyGeneration, now: number) {
         ? "within a minute"
         : `in ${minutes} minutes`
   }.`;
+}
+
+/**
+ * That a generation in the queue again will be tried again, and why; one the
+ * workspace's AI ran out under failed at nothing, and waits for more.
+ */
+export function GenerationRetry({
+  generation: g,
+  now,
+}: {
+  generation: OntologyGeneration;
+  now: number;
+}) {
+  return stoppedByAllowance(g.error) ? (
+    <Callout
+      icon={Gauge}
+      title="It waits for more AI"
+      text={<AllowanceStopped text={g.error!} resumes />}
+    />
+  ) : (
+    <Callout
+      icon={RotateCcw}
+      title="An attempt failed. Helix will try again"
+      text={retryText(g, now)}
+    />
+  );
 }
 
 const loadBadges: Record<JobStatus, { status: Status; label: string }> = {
@@ -283,6 +314,8 @@ export function LiveGeneration() {
   const { id } = useWorkspace(),
     { id: o, ontology } = useOntology(),
     qc = useQueryClient();
+  // A queued one waits for a card once the workspace's plan has ended.
+  const planEnded = usePlanEnded();
   const list = useQuery(ontologyQueries.generations(id, o));
   const running = list.data?.generations?.find(
       (g) => isUnderWay(g) && !g.planStep,
@@ -383,8 +416,12 @@ export function LiveGeneration() {
         ended || live.status === "ONTOLOGY_GENERATION_STATUS_RUNNING"
           ? "Drafting a new ontology"
           : isRetrying(live)
-            ? "Retrying a new ontology"
-            : "A new ontology is queued"
+            ? stoppedByAllowance(live.error)
+              ? "A new ontology waits for more AI"
+              : "Retrying a new ontology"
+            : planEnded
+              ? "A new ontology is waiting. It starts when a card is added"
+              : "A new ontology is queued"
       }
       text={
         // The model call that failed last may say where an owner fixes it.
@@ -477,7 +514,7 @@ export function MakeCurrent({
       setConfirming(false);
     } catch (e) {
       // A stale pointer (someone moved it) says so; the reload shows why.
-      notify(errorText(e), true);
+      notify(errorText(e), e);
       setConfirming(false);
     } finally {
       setPending(false);

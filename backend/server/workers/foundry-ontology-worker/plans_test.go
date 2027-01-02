@@ -24,7 +24,10 @@ type noPlans struct {
 }
 
 func (noPlans) ListRunningPlans(context.Context, int) ([]*model.OntologyPlan, error) { return nil, nil }
-func (noPlans) ExpireOntologyPlans(context.Context, time.Time) (int, error)          { return 0, nil }
+func (noPlans) ListAllowanceHeldPlans(context.Context, string, int) ([]*model.OntologyPlan, error) {
+	return nil, nil
+}
+func (noPlans) ExpireOntologyPlans(context.Context, time.Time) (int, error) { return 0, nil }
 func (p noPlans) ListOntologyRateSamples(context.Context, string, int) ([]model.OntologyRateSample, error) {
 	return p.samples, nil
 }
@@ -150,7 +153,7 @@ func TestProposals(t *testing.T) {
 				t.Fatal("a proposal never drafts")
 				return drafting.Result{}, nil
 			})
-			task.cfg.MaxTables, task.cfg.Agent.Limits = 50, config.AgentLimits{MaxUSD: 5, MaxSteps: 200, MaxWallSecs: 1200}
+			task.cfg.MaxTables, task.cfg.MaxDocumentSets, task.cfg.Agent.Limits = 50, 20, config.AgentLimits{MaxUSD: 5, MaxSteps: 200, MaxWallSecs: 1200}
 			task.plans = noPlans{samples: tc.samples, steps: tc.steps}
 			var asked *model.OntologyGeneration
 			planner := &capPlanner{plannerFunc: func(_ context.Context, g *model.OntologyGeneration) (drafting.Result, error) {

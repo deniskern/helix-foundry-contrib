@@ -75,8 +75,10 @@ type Directory interface {
 	// AuthorizeCreate refuses a create_ontology on a new database, at prepare, unless the caller
 	// ctx carries may make every call the website's wizard makes: CreateProject when projectID
 	// is empty, CreateTenant and CreateFoundryOntology. ValidateFoundryOperation has already
-	// refused every caller but a user. A host whose new databases need a subscription refuses
-	// one that lapsed here too (FoundryNoHelixSubscription), before a confirmation is spent.
+	// refused every caller but a user. A host that would make this Workspace no database refuses
+	// here too (NoNewDatabase), before a confirmation is spent, and so does one whose
+	// CreateFoundryOntology would refuse a Workspace its plan, with that refusal: the project and
+	// database are made before the ontology is.
 	AuthorizeCreate(ctx context.Context, workspaceID, projectID string) error
 	// TenantWorkspace reports a database that doesn't exist with codes.NotFound; any other error
 	// is a lookup that failed, which says nothing of the database.
@@ -161,6 +163,18 @@ type Service struct {
 	// false), where the backend refuses every workflow route: its workflow tools are then not
 	// registered and their operations not offered. The zero value offers them.
 	AutomationsOff bool
+	// ShowsCosts is whether results and descriptions say what work cost: an install's, whose own
+	// money it is. Hosted leaves it false, since its plan includes the AI and a run's cost would
+	// say how much of it: no schema then lists a cost, and no result holds one (cost).
+	ShowsCosts bool
+}
+
+// cost is what a result says of micros spent: nil, and so absent, unless the host shows costs.
+func (s *Service) cost(micros int64) *int64 {
+	if !s.ShowsCosts {
+		return nil
+	}
+	return &micros
 }
 
 func (s *Service) AddTools(server *mcp.Server, identity *Identity) {

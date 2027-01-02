@@ -13,31 +13,27 @@ import {
   Skeleton,
   SourceLogo,
   StatusBadge,
-  Tag,
   cx,
   useMedia,
 } from "../../kit";
 import { paths } from "../../paths";
 import { Loading, canManage, useWorkspace } from "../../ui";
-import { ProGate } from "../workspace/pro-gate";
 import { ConnectionForm } from "./connection-form";
 import { connectorKindsQuery, connectorsQuery, signInQuery } from "./data-api";
 import { EventSourceForm } from "./event-source-form";
+import { EventSourceSetup } from "./event-source-setup";
 import { GATEWAY_URL, GatewaySourceForm } from "./gateway-source";
 import {
-  DATABASE_PROVIDERS,
   addableKinds,
   catalogDescription,
   catalogEntry,
   catalogGroups,
   catalogSlug,
-  catalogTitle,
   providerEngines,
   isEventSource,
   isGatewaySource,
   isKnownKind,
   isOfEntry,
-  type Addable,
   type CatalogEntry,
   type DatabaseProvider,
 } from "./model";
@@ -49,8 +45,8 @@ import { errorText } from "../../api";
 // new-connector picker of them (ConnectorPicker: a search, then the kinds by
 // group, enterprise systems first, and Request a connector), and one kind's
 // form (KindForm: its credential form, an API source's or SharePoint
-// Server's, the sign-in an agent's link started, or the Pro gate for a kind
-// the workspace's plan leaves out). The Connectors pages show them as pages
+// Server's, or the sign-in an agent's link started). The Connectors pages
+// show them as pages
 // (./new-connector.tsx); the ontology's wizard and Generate, which stay
 // where they are, in a dialog (ConnectData).
 //
@@ -93,8 +89,8 @@ export function useAddableKinds(
 }
 
 /**
- * One kind to add: its logo, name and, unless `compact`, what it reads, a
- * Pro tag where the plan leaves it out and, as a status, whether the
+ * One kind to add: its logo, name and, unless `compact`, what it reads
+ * and, as a status, whether the
  * workspace has connections of it (never a mark that reads as chosen: the
  * tile adds another). A link (`to`) or a button (`onPick`).
  */
@@ -105,7 +101,7 @@ export function KindTile({
   to,
   onPick,
 }: {
-  entry: Addable;
+  entry: CatalogEntry;
   count?: number;
   compact?: boolean;
   to?: string;
@@ -130,33 +126,15 @@ export function KindTile({
           </span>
         )}
       </span>
-      {!entry.available && (
-        <span className="dc-tile-tags">
-          <Tag tone="info">Pro</Tag>
-          <span id={`${id}-p`} className="hf-sr-only">
-            Needs Foundry Pro
-          </span>
-        </span>
-      )}
     </>
   );
   const props = {
     className: cx("dc-tile", compact && "dc-tile--compact"),
     "aria-label": entry.title,
-    // The name is the kind's; its description, how many are connected and
-    // whether it needs Pro describe it.
-    "aria-describedby": [
-      `${id}-d`,
-      count > 0 && `${id}-c`,
-      !entry.available && `${id}-p`,
-    ]
-      .filter(Boolean)
-      .join(" "),
-    title: compact
-      ? [description, !entry.available && "Needs Foundry Pro"]
-          .filter(Boolean)
-          .join(". ")
-      : undefined,
+    // The name is the kind's; its description and how many are connected
+    // describe it.
+    "aria-describedby": count > 0 ? `${id}-d ${id}-c` : `${id}-d`,
+    title: compact ? description : undefined,
   };
   const tile = to ? (
     <Link to={to} {...props}>
@@ -281,15 +259,14 @@ export function ConnectorPicker({
 }
 
 /**
- * One kind's form, as the WFE offers the kind: the Pro gate where the plan
- * leaves it out, an API source's or SharePoint Server's form, else its
+ * One kind's form: an API source's or SharePoint Server's, else its
  * credential form (with its guide; by signing in where the kind does). A
  * link's sign-in (`signIn`, an agent's &sign_in=) binds it to the sign-in
  * its agent started, for that sign-in's own kind (`onKind` moves to it),
  * until `onUnbind`. `teams` opens Microsoft 365's form with Teams on, and
  * `provider` a hosted database's engine's with its guide (a choice of its
- * engines the WFE offers above it). An event source's form (an API
- * source's, or a Clay source's with Clay's steps) asks for no credential.
+ * engines the WFE offers above it). An API source's setup and a
+ * Clay source's form (with Clay's steps) ask for no credential.
  * `onCreated` hears of a source as soon as it is made;
  * `onDone` of the connection made, with what to say. A sign-in's callback
  * returns to `returnPath` (else the page's SignInReturn, else the new
@@ -303,6 +280,7 @@ export function KindForm({
   onKind,
   onUnbind,
   returnPath,
+  draft = false,
   onCreated,
   onDone,
 }: {
@@ -313,6 +291,9 @@ export function KindForm({
   onKind: (kind: ConnectorKindName) => void;
   onUnbind: () => void;
   returnPath?: string;
+  // Whether an API source's setup ends with adding it to an ontology: a page
+  // that chooses it itself (the wizard, Generate) leaves that out.
+  draft?: boolean;
   onCreated?: (connector: Connector) => void;
   onDone: (connector: Connector, message: string) => void | Promise<void>;
 }) {
@@ -379,28 +360,11 @@ export function KindForm({
       />
     </div>
   );
-  if (chosen.available === false)
-    return (
-      <>
-        {choice}
-        <ProGate
-          feature={
-            isEventSource(kind)
-              ? kind === "clay"
-                ? "Clay sources"
-                : "API sources"
-              : `${(teams ? "Microsoft Teams" : provider ? DATABASE_PROVIDERS[provider].title : catalogTitle(kind)) || kind} connections`
-          }
-        />
-      </>
-    );
   if (isEventSource(kind))
-    return (
-      <EventSourceForm
-        clay={kind === "clay"}
-        onCreated={onCreated}
-        onDone={onDone}
-      />
+    return kind === "clay" ? (
+      <EventSourceForm onCreated={onCreated} onDone={onDone} />
+    ) : (
+      <EventSourceSetup draft={draft} onCreated={onCreated} onDone={onDone} />
     );
   if (isGatewaySource(kind))
     return <GatewaySourceForm onCreated={onCreated} onDone={onDone} />;

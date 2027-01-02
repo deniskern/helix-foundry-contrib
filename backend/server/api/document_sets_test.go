@@ -206,6 +206,10 @@ func TestFoundryDocumentSetRPCs(t *testing.T) {
 		if _, err := createSet(s, "One more", ""); status.Code(err) != codes.FailedPrecondition {
 			t.Fatalf("past the cap: %v", err)
 		}
+		s.deps.Cfg.Host.Local = true
+		if _, err := createSet(s, "One more", ""); err != nil {
+			t.Fatalf("a self-hosted install has no such limit: %v", err)
+		}
 	})
 
 	// A set holding a document stays; once empty it goes, and its name is free.
@@ -475,6 +479,7 @@ func TestFoundryDocumentSetRPCs(t *testing.T) {
 			"101 ids":        {Ids: append(hundred, "doc-1")},
 			"ids and a set":  {Ids: []string{"doc-1"}, SetId: "set-general"},
 			"ids and a page": {Ids: []string{"doc-1"}, PageToken: "p"},
+			"ids and a size": {Ids: []string{"doc-1"}, PageSize: 50},
 		} {
 			if _, err := read(req); status.Code(err) != codes.InvalidArgument {
 				t.Errorf("%s: %v, want InvalidArgument", name, err)
@@ -658,6 +663,22 @@ func TestFoundryDocumentSetAllowances(t *testing.T) {
 			store.spent = tc.monthly
 			if c := list(t, s)[1].GetConnector(); c.GetPaused() != tc.paused || c.GetMonthSystemUsdMicros() != tc.usd {
 				t.Fatalf("connector = %v, want paused %v", c, tc.paused)
+			}
+		})
+	}
+	// Once the workspace's AI is used up, a set that holds documents is paused
+	// whatever it or the month spent, and one that holds none takes its first.
+	for documents, paused := range map[int]bool{0: false, 3: true} {
+		t.Run(fmt.Sprintf("says whether a set of %d is paused once the workspace's AI is used up", documents), func(t *testing.T) {
+			s, store := serve(t, pieces("set-replies", "ev-1"))
+			for i := range documents {
+				store.documents = append(store.documents, &foundrymodel.FoundryDocument{ID: fmt.Sprint("piece-", i), WorkspaceID: "ws-1", SetID: "set-replies",
+					Status: foundrymodel.FoundryDocumentUploaded})
+			}
+			store.spend = nil
+			s.deps.Allowance = usedMeter()
+			if c := list(t, s)[1].GetConnector(); c.GetPaused() != paused {
+				t.Fatalf("connector = %v, want paused %v", c, paused)
 			}
 		})
 	}

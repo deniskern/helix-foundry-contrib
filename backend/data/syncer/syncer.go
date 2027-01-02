@@ -66,6 +66,7 @@ type store interface {
 	SumFoundryGraphJobSpend(ctx context.Context, workspaceID string, since time.Time) (int64, error)
 	BreakConnectorAccount(ctx context.Context, workspaceID, connectorID string, generation int, reason string) (bool, error)
 	MarkConnectorAccountChecked(ctx context.Context, workspaceID, connectorID string) error
+	RenewConnectorSecret(ctx context.Context, workspaceID, connectorID string, was, sealed []byte, keyID string) (bool, error)
 	MarkConnectorSyncProgress(ctx context.Context, id, workerID string, state model.ConnectorSyncState, read bool) error
 }
 
@@ -119,14 +120,18 @@ type Syncer struct {
 	// (config.FoundryGraphConfig.MonthBudget).
 	MonthBudget func(now time.Time) model.FoundryGraphBudget
 	// Allowances are, by connector kind, what work no person started may
-	// spend in a UTC month extracting the sets a kind's streams keep
-	// (config.FoundryConfig.SetAllowances). A sync of such a kind pauses a
-	// stream while its set's allowance or the workspace's is spent, or the
-	// month's graph budget leaves such work nothing: it writes and removes
+	// spend in now's UTC month extracting the sets a kind's streams keep
+	// (config.Foundry.SetAllowances). A sync of such a kind pauses a
+	// stream while its set's allowance or the workspace's is spent, the
+	// month's graph budget leaves such work nothing, or the workspace's AI
+	// is used up (AIUsedUp): it writes and removes
 	// none of the stream's documents, and the first sync with room again
 	// reads in full. Their documents fan out as work no person started
 	// (model.FoundryDocumentFanOut.SystemOnly). A kind it leaves out has none.
-	Allowances map[string]model.FoundrySetAllowance
+	Allowances func(now time.Time) map[string]model.FoundrySetAllowance
+	// AIUsedUp reports whether the workspace has used the AI its plan
+	// includes, which new work would run on (allowance.Meter.NewWork).
+	AIUsedUp func(ctx context.Context, workspaceID string) (bool, error)
 }
 
 // sourceSnapshots counts the full reads of a connector.SnapshotKind that
@@ -273,9 +278,12 @@ func (s *Syncer) Run(ctx context.Context, sync *model.ConnectorSync) (res Result
 	if floor, ok := kind.(connector.IntervalFloor); ok {
 		res.MinEvery = floor.MinInterval(connector.Source{Settings: c.Config, WorkspaceID: c.WorkspaceID, ConnectorID: c.ID})
 	}
-	plan, err := s.plan(ctx, c.WorkspaceID, kind)
+	if !s.Catalog.Offers(kind.Name()) {
+		return res, &Failure{Message: kind.DisplayName() + " connections are switched off here", Permanent: true, NotOffered: true}
+	}
+	plan, err := s.plan(ctx, c.WorkspaceID)
 	if err != nil {
-		return res, err
+		return res, retryable(fmt.Errorf("read the plan of workspace %s: %w", c.WorkspaceID, err))
 	}
 	res.Plan = plan
 	credentials := s.credentials()
@@ -304,7 +312,7 @@ func (s *Syncer) Run(ctx context.Context, sync *model.ConnectorSync) (res Result
 	src.ForSync = true
 	// A first full read whose Start took a slot, and that then fails for good,
 	// stores no cursor: no later sync or release tick would know to drop it.
-	if releaser, ok := kind.(connector.Releaser); ok && c.ChangeCursor == nil {
+	if releaser, ok := kind.(connector.Releaser); ok && connector.KeepFullReadTries(c.ChangeCursor, nil) == nil {
 		defer func() {
 			var failure *Failure
 			if !errors.As(err, &failure) || !failure.Permanent {
@@ -349,15 +357,6 @@ func (s *Syncer) Run(ctx context.Context, sync *model.ConnectorSync) (res Result
 func (s *Syncer) read(ctx context.Context, sync *model.ConnectorSync, c *model.Connector, kind connector.Kind,
 	plan *foundryplan.Plan, src *connector.Source, res Result, again bool) (Result, error) {
 	src.Limits = connector.Limits{MaxRows: s.MaxRows, MaxBytes: s.MaxBytes, TempDir: s.TempDir}
-	discovery, err := kind.Discover(ctx, *src)
-	if err != nil {
-		return res, classify(err)
-	}
-	// Discovery may correct a setting, such as a bucket's region, for this
-	// sync only: the next test or edit stores it.
-	if discovery.Settings != nil {
-		src.Settings = discovery.Settings
-	}
 	stored, err := s.DB.ListConnectorTables(ctx, c.WorkspaceID, c.ID)
 	if err != nil {
 		return res, retryable(fmt.Errorf("list connector tables: %w", err))
@@ -366,6 +365,16 @@ func (s *Syncer) read(ctx context.Context, sync *model.ConnectorSync, c *model.C
 	for _, t := range stored {
 		previous[t.TableName] = t
 		res.StoredRows += t.RowCount
+	}
+	src.Stored = slices.Sorted(maps.Keys(previous))
+	discovery, err := kind.Discover(ctx, *src)
+	if err != nil {
+		return res, classify(err)
+	}
+	// Discovery may correct a setting, such as a bucket's region, for this
+	// sync only: the next test or edit stores it.
+	if discovery.Settings != nil {
+		src.Settings = discovery.Settings
 	}
 	choice := tableChoice(c.Config)
 	tables := slices.DeleteFunc(slices.Clone(selected(discovery, choice)), func(t connector.Table) bool { return slices.Contains(c.ExcludedTables, t.Name) })
@@ -391,8 +400,8 @@ func (s *Syncer) read(ctx context.Context, sync *model.ConnectorSync, c *model.C
 		}
 	}
 	spacer, _ := kind.(connector.FullReadSpacer)
-	if spacer != nil && plan.Sync.ReconcileEvery > 0 {
-		r.spacer, r.tried, r.tries = spacer, connector.FullReadTries(c.ChangeCursor), map[string]connector.FullReadTry{}
+	if plan.Sync.ReconcileEvery > 0 {
+		r.reconcileEvery, r.spacer, r.tried, r.tries = plan.Sync.ReconcileEvery, spacer, connector.FullReadTries(c.ChangeCursor), map[string]connector.FullReadTry{}
 	}
 	waiting := 0
 	for _, u := range discovery.Unavailable {
@@ -483,7 +492,7 @@ func (s *Syncer) read(ctx context.Context, sync *model.ConnectorSync, c *model.C
 			// A table whose full reads are spaced is followed once one has
 			// stored it, so a first read that can't finish fails alone (failTable).
 			unread := previous[t.Name] == nil && spacer != nil && spacer.FullReadEvery(t.Name) > 0
-			followed[t.Name] = keyed && !unread && capture != connector.CaptureFull && (isPushed || plan.Sync.Allows(foundryplan.Capture(capture)))
+			followed[t.Name] = keyed && !unread && !r.leftOut(t.Name) && capture != connector.CaptureFull && (isPushed || plan.Sync.Allows(foundryplan.Capture(capture)))
 			reconcile[t.Name] = followed[t.Name] && (s.reconcileDue(c.ID, previous[t.Name], capture, plan.Sync.ReconcileEvery, isPushed) ||
 				// Changes never merge into rows of another scope, unless the
 				// full read that would replace them failed: its next is due as
@@ -532,22 +541,23 @@ func (s *Syncer) read(ctx context.Context, sync *model.ConnectorSync, c *model.C
 		}
 		return r.result(res), failure
 	}
-	if r.spacer != nil {
-		cursor = connector.KeepFullReadTries(cursor, r.tries)
-	}
 	if err := r.docs.prune(ctx); err != nil {
 		return r.result(res), err
 	}
 	if _, err := s.DB.PruneConnectorTables(ctx, c.WorkspaceID, c.ID, r.synced, sync.ID, leaseOwner(sync)); err != nil {
 		return r.result(res), published(err, "drop unselected tables")
 	}
-	// A connector that stops following changes gives back what it held, such as a replication slot.
-	if cursor == nil && c.ChangeCursor != nil {
+	// A connector that stops following changes gives back what it held, such
+	// as a replication slot; failed reads alone (tries) hold nothing.
+	if cursor == nil && connector.KeepFullReadTries(c.ChangeCursor, nil) != nil {
 		if releaser, ok := kind.(connector.Releaser); ok {
 			if err := releaser.Release(ctx, *src, c.ChangeCursor); err != nil {
 				return r.result(res), classify(err)
 			}
 		}
+	}
+	if r.tries != nil {
+		cursor = connector.KeepFullReadTries(cursor, r.tries)
 	}
 	if err := r.storeCursor(ctx, cursor, "store the change cursor"); err != nil {
 		return r.result(res), err
@@ -596,7 +606,7 @@ func AccountGeneration(c *model.Connector) *int {
 // credentials opens connectors' credentials with the syncer's keyring and
 // broker, recording each token vended.
 func (s *Syncer) credentials() Credentials {
-	return Credentials{Keys: s.Keys, Accounts: s.Accounts, Checked: s.DB, SlackApps: s.SlackApps}
+	return Credentials{Keys: s.Keys, Accounts: s.Accounts, Checked: s.DB, Renewals: s.DB, SlackApps: s.SlackApps}
 }
 
 // Release gives back what a connector's change cursor holds on its source,
@@ -631,30 +641,15 @@ func (s *Syncer) ReleaserKinds() []string {
 	return kinds
 }
 
-// plan reads the workspace's plan and refuses a kind it doesn't include. An
-// Autumn outage runs a kind Free includes on Free's rules, so it never stops
-// a Free connector, and retries any other.
-func (s *Syncer) plan(ctx context.Context, workspaceID string, kind connector.Kind) (*foundryplan.Plan, error) {
-	free := s.PlanCatalog.Free()
-	plan := free
-	if s.Plans != nil {
-		status, err := s.Plans.Status(ctx, workspaceID)
-		switch {
-		case err != nil && free.Includes(kind.Name()):
-		case err != nil:
-			return nil, retryable(fmt.Errorf("read foundry plan: %w", err))
-		default:
-			plan = status.Plan
-		}
+// plan is the workspace's plan. One that can't be read is an error, never
+// Free: a sync on Free's rules reads every table in full, drops what follows
+// the source's changes, and comes again a day later.
+func (s *Syncer) plan(ctx context.Context, workspaceID string) (*foundryplan.Plan, error) {
+	if s.Plans == nil {
+		return s.PlanCatalog.Free(), nil
 	}
-	if plan.Includes(kind.Name()) {
-		return plan, nil
-	}
-	needed := "a plan this installation does not sell"
-	if lowest := s.PlanCatalog.LowestWith(kind.Name()); lowest != nil {
-		needed = "Foundry " + lowest.DisplayName
-	}
-	return nil, &Failure{Message: "this connector needs " + needed, Permanent: true, PlanRequired: true}
+	status, err := s.Plans.Status(ctx, workspaceID)
+	return status.Plan, err
 }
 
 // run is one attempt's state: what it read, and the tables it wrote.
@@ -692,12 +687,14 @@ type run struct {
 	// followed tables an earlier attempt read, kept now.
 	prior   json.RawMessage
 	resumed map[string]bool
-	// spacer is the kind when it spaces its tables' full reads and the plan
-	// follows changes, else nil. tried are the full reads that failed as the
+	// reconcileEvery is the plan's reconcile interval, 0 where it follows no
+	// changes. spacer is the kind when it spaces its tables' full reads and
+	// the plan follows changes, else nil. tried are the full reads that failed as the
 	// connector's cursor keeps them, and tries those the next cursor keeps:
 	// this attempt's failures, and those that still wait (waits).
-	spacer       connector.FullReadSpacer
-	tried, tries map[string]connector.FullReadTry
+	reconcileEvery time.Duration
+	spacer         connector.FullReadSpacer
+	tried, tries   map[string]connector.FullReadTry
 	// progress records that the source gives rows, through every row writer.
 	progress *progress
 	// settle becomes Result.Settled.

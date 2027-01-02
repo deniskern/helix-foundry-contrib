@@ -29,6 +29,11 @@ type Limits struct {
 	// MaxRowGroupBytes caps the memory one Parquet row group needs to read,
 	// estimated from the footer before any page is decoded.
 	MaxRowGroupBytes int64
+	// WholeRecords reads a JSON file that is one object as that record, its
+	// lists in it, unless the rest of the object only describes a list, as
+	// an API's answer does (detection.layout). Off, the object's one list
+	// of records is read and the rest of it dropped.
+	WholeRecords bool
 }
 
 // DefaultLimits are the sync's limits.
@@ -390,7 +395,7 @@ func scanJSON(ctx context.Context, f File, total *budget, lim Limits, fs *fileSt
 	if err != nil {
 		return jsonLayout{}, recordError(jsonError(err, br), det.elements+1)
 	}
-	layout, err := det.layout()
+	layout, err := det.layout(lim.WholeRecords)
 	if err != nil {
 		return jsonLayout{}, err
 	}
@@ -473,7 +478,7 @@ func scanCSVAs(ctx context.Context, f File, total *budget, lim Limits, fs *fileS
 		return err
 	}
 	defer closeText()
-	recs, err := newCSVRecords(newBudgetReader(ctx, text, total, lim.MaxRecordBytes), f.Name, lim.MaxRecordBytes, lim.MaxColumns)
+	recs, err := newCSVRecords(newBudgetReader(ctx, text, total, lim.MaxRecordBytes), f.Name, lim.MaxRecordBytes, lim.MaxColumns, false)
 	if err != nil {
 		return err
 	}
@@ -523,7 +528,7 @@ func (s *Schema) openCSV(ctx context.Context, p *filePlan, total *budget) (rowSo
 	if err != nil {
 		return nil, err
 	}
-	recs, err := newCSVRecords(newBudgetReader(ctx, text, total, s.lim.MaxRecordBytes), p.file.Name, s.lim.MaxRecordBytes, s.lim.MaxColumns)
+	recs, err := newCSVRecords(newBudgetReader(ctx, text, total, s.lim.MaxRecordBytes), p.file.Name, s.lim.MaxRecordBytes, s.lim.MaxColumns, false)
 	if err != nil {
 		closeText()
 		return nil, err

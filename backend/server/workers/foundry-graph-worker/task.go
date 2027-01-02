@@ -43,6 +43,7 @@ import (
 	foundrystore "github.com/helixdb/helix-foundry/backend/store"
 	"github.com/helixdb/helix-foundry/backend/store/model"
 	"github.com/helixdb/helix-foundry/backend/workspace/ai"
+	"github.com/helixdb/helix-foundry/backend/workspace/allowance"
 )
 
 const Name = "foundry-graph-worker"
@@ -92,7 +93,7 @@ type Deps struct {
 }
 
 type jobQueue interface {
-	ClaimFoundryGraphJob(ctx context.Context, workerID string, lease time.Duration) (*model.FoundryGraphJob, error)
+	ClaimFoundryGraphJob(ctx context.Context, workerID string, lease time.Duration, maxRunning int) (*model.FoundryGraphJob, error)
 	RenewFoundryGraphJobLease(ctx context.Context, id, workerID string, lease time.Duration) error
 	FinishFoundryGraphJob(ctx context.Context, jobID, workerID string, outcome model.FoundryGraphJobOutcome) (model.FoundryGraphJobFinish, error)
 	ParkFoundryGraphJob(ctx context.Context, jobID, workerID string, until time.Time) (bool, error)
@@ -102,9 +103,10 @@ type jobQueue interface {
 // goroutine of its own: its agent sidecar and work volume are sized for that
 // many loads' snapshots, which share the worker's snapshot cache. A
 // deployment that keeps one at a time runs more jobs with more replicas of
-// the worker, each with its own sidecar. The claim (ClaimFoundryGraphJob,
-// FOR UPDATE SKIP LOCKED) hands each job to one worker, an ontology has at
-// most one live job, so slots never run two jobs of one ontology, and
+// the worker, each with its own sidecar. The claim (ClaimFoundryGraphJob)
+// hands each job to one worker, workspaces taking turns, none running more
+// than foundry.graph.max_running_per_workspace; an ontology has at most one
+// live job, so slots never run two jobs of one ontology, and
 // renewLease stops an attempt before its lease could lapse, so no two
 // workers ever write one load. Each job boosts only its own database
 // (boost), and the proxy sends a query the gateway rate limited (429) again
@@ -164,8 +166,9 @@ func New(d Deps) (*Task, error) {
 	// profiles found before, look no one up, and read documents on Helix's
 	// Claude alone.
 	enrich.Pro = d.Plans
+	meter := allowance.NewMeter(d.Cfg.Billing, d.DB, resolver.Plans)
 	t.runner = &runner{
-		db: d.DB, dbs: d.Databases, boosts: d.Boosts, agent: agent, ai: resolver, documents: document.On(objects, bucket), cfg: d.Cfg, bucket: bucket, workerID: workerID, now: time.Now,
+		db: d.DB, dbs: d.Databases, boosts: d.Boosts, agent: agent, ai: resolver, meter: meter, documents: document.On(objects, bucket), cfg: d.Cfg, bucket: bucket, workerID: workerID, now: time.Now,
 		syncWait: boostSyncWait, syncPoll: boostSyncPoll, yieldAfter: deleteYieldAfter, yieldCheck: deleteYieldCheck, deleteWindow: deleteWindow, enrichment: enrich, maxRequestBytes: engine.MaxRequestBytes,
 		snapshots: &engine.SnapshotCache{
 			DB: d.DB, Snapshots: snapshots, WorkDir: cfg.Agent.WorkDir, Dir: engine.GraphCache,
@@ -183,8 +186,8 @@ func New(d Deps) (*Task, error) {
 	}
 	t.reviews = newIndexer(d.DB, d.Databases, t.runner.gateway, workerID, reviewLeaseFor(cfg.HelixTimeoutSecs))
 	t.advice = &advisor{
-		db: d.DB, dbs: d.Databases, gateway: t.runner.gateway, ai: resolver, plans: resolver.Plans, local: d.Cfg.Host.Local,
-		models: llm.NewFor, catalog: catalog, cfg: d.Cfg.Foundry.Reviews.Advise, workerID: workerID, now: time.Now,
+		db: d.DB, dbs: d.Databases, gateway: t.runner.gateway, ai: resolver, meter: meter, plans: resolver.Plans, local: d.Cfg.Host.Local,
+		models: llm.NewFor, catalog: catalog, cfg: d.Cfg.Foundry.Reviews.Advise, billing: d.Cfg.Billing, workerID: workerID, now: time.Now,
 		readGap: reviewReadGap, retryWait: adviceRetryWait,
 	}
 	return t, nil
@@ -251,7 +254,7 @@ func (t *Task) Stop(ctx context.Context) error {
 // drain claims due jobs while a slot is free, each run on its own goroutine.
 func (t *Task) drain(ctx context.Context) {
 	kit.Drain(ctx, t.slots, &t.running, "claim graph job failed", func(ctx context.Context) (func(context.Context), error) {
-		job, err := t.queue.ClaimFoundryGraphJob(ctx, t.workerID, t.cfg.Lease)
+		job, err := t.queue.ClaimFoundryGraphJob(ctx, t.workerID, t.cfg.Lease, t.cfg.MaxRunningPerWorkspace)
 		if err != nil || job == nil {
 			return nil, err
 		}
@@ -384,7 +387,7 @@ func (t *Task) finish(ctx context.Context, job *model.FoundryGraphJob, outcome m
 	defer cancel()
 	outcome.Next = model.FoundryGraphNext{
 		ExtractID: id.New(), DeleteID: id.New(), RefreshID: id.New(), ResendID: id.New(), RetainLoads: t.cfg.RetainLoads,
-		Budget:        t.cfg.MonthBudget(t.now()),
+		Budget:        t.deps.Cfg.FoundryAt(t.now()).Graph.MonthBudget(t.now()),
 		RebuildBefore: t.now().Add(-t.cfg.RebuildEvery),
 	}
 	finish, err := t.queue.FinishFoundryGraphJob(finishCtx, job.ID, t.workerID, outcome)
@@ -475,7 +478,7 @@ func (t *Task) outcome(ctx context.Context, job *model.FoundryGraphJob, a *attem
 		MoveSent: a.moveSent}
 	refusedSince, refused := t.refused.note(a, t.now())
 	if err == nil {
-		outcome.Status = model.FoundryGraphJobSucceeded
+		outcome.Status, outcome.AwaitsAllowance = model.FoundryGraphJobSucceeded, a.fillAwaits
 		return outcome
 	}
 	var f *failure
@@ -522,7 +525,7 @@ func (t *Task) outcome(ctx context.Context, job *model.FoundryGraphJob, a *attem
 	switch {
 	case f.Budget:
 		outcome.Status, outcome.Error, outcome.HeldSets = model.FoundryGraphJobBudgetExhausted, f.Message, a.held
-		outcome.ModelUnread = f.Model
+		outcome.ModelUnread, outcome.AwaitsAllowance = f.Model, f.Allowance
 	case f.Permanent:
 		outcome.Status, outcome.Error, outcome.Continuable = model.FoundryGraphJobFailed, f.Message, f.Continuable
 	case stopping:

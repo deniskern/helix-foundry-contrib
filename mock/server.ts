@@ -26,6 +26,8 @@ import {
   slackAccessRequest,
   slackLinkToken,
 } from "./routes/slack";
+import { handleGmailPage } from "./routes/gmail";
+import { googleDrafts, sentMail } from "./routes/gmail-drafts";
 import { slackFeedPost } from "./routes/data";
 import { handleTeam, teamPrincipal } from "./routes/team";
 import {
@@ -58,8 +60,8 @@ import { handleWorkos } from "./workos";
 // loadStepMs, loadOutcome, loadCoverage, documentOutcome, helixGate,
 // ontologyDatabaseHidden, queryLimit, startingQueries, indexesPending, readErrors,
 // s3RoleAccess, legacyDocumentSets, enrichmentStepMs,
-// enrichmentOutcome, documentsPerStream, eventSyncMs, eventCaps,
-// eventSetAllowanceSpent, aiProbeMs, aiProbeOutcome, aiDefault,
+// enrichmentOutcome, documentsPerStream, maxDocuments, eventSyncMs, eventCaps,
+// aiUsedPermille, aiProbeMs, aiProbeOutcome, aiDefault,
 // aiDefaultKind, aiDefaultNamed, aiDetect, aiDefaultExtra, ollamaBundled,
 // aiKinds, memberQueryRead, invoiceOnlyCustomers, rowsLeftOut, healEnabled, healRun, healDismiss,
 // healRowsMeasured, freshInstall, signIn, signInsRunOut, accountBroken,
@@ -73,7 +75,9 @@ import { handleWorkos } from "./workos";
 // slackTeamTaken, slackEmailMismatch, slackFeedOff, slackScopesOld,
 // slackInstallerMember, slackEventsLimited, slackBackfillMs, slackLossyDays,
 // slackUserSearch, slackSearchApi, slackSearchScopes, slackSearchRevoked,
-// slackConnectUser,
+// slackConnectUser, gmail, gmailOwnProvider, gmailRevoked, gmailNeedsApproval,
+// gmailApprovalMs, gmailUrges, gmailClockDays, gmailSend, gmailSendOutcome,
+// gmailAdds, gmailCheckMs,
 // relayAvailable, relayLinked, relayOnline, relayLinkOutcome,
 // partnerAppsAvailable, partnerAppInstalled, companyResearchMs,
 // companyResearchOutcome, auditScanWindow, subgraphSplit, subgraphFixture,
@@ -92,7 +96,8 @@ import { handleWorkos } from "./workos";
 // workspaceId?, guest?, unconfirmed? } is Helix Foundry's message to a
 // person in Slack: a link token and the site's /slack/link URL
 // (./routes/slack.ts). /mock/slack/authorize is Slack's page that asks to
-// add the app.
+// add the app. /mock/google/authorize is Google's, that asks to let Founder
+// read a person's own Gmail (./routes/gmail.ts).
 //
 // POST /__mock/slack/access-request { slackUser, name, workspaceId? } is a
 // Slack user asking to use a local install (./routes/slack.ts). POST
@@ -115,6 +120,9 @@ import { handleWorkos } from "./workos";
 //
 // GET /__mock/feedback lists the feedback POST /v1/feedback took
 // (./routes/feedback.ts), which the WFE would tell Helix's team of.
+//
+// GET /__mock/gmail lists the emails the mock Google sent and the drafts it
+// holds (./routes/gmail-drafts.ts).
 //
 // /mock/directory-portal is WorkOS's Admin Portal for directory sync
 // (./routes/access.ts).
@@ -357,6 +365,11 @@ const server = createServer(async (req, res) => {
         res.end(JSON.stringify({ feedback: mockFeedback() }));
         return;
       }
+      if (url.pathname === "/__mock/gmail" && req.method === "GET") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ sent: sentMail(), drafts: googleDrafts() }));
+        return;
+      }
       if (url.pathname === "/__mock/invitations" && req.method === "GET") {
         res.writeHead(200, { "Content-Type": "application/json" });
         res.end(JSON.stringify({ invitations: invitationLinks() }));
@@ -402,6 +415,7 @@ const server = createServer(async (req, res) => {
     if (handleConnectPage(req, res, url, raw)) return;
     if (handleDirectoryPage(req, res, url)) return;
     if (handleSlackPage(req, res, url, raw)) return;
+    if (handleGmailPage(req, res, url, raw)) return;
     if (handleRelayPage(req, res, url, raw)) return;
     // Foundry's door's reminder routes (ingest.helix-db.com), not the WFE's.
     if (handleReminders(req, res, url, raw)) return;

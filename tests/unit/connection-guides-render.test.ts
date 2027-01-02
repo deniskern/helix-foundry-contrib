@@ -388,12 +388,12 @@ describe("SaaS guides", () => {
     expect(text(oauth)).toContain("the Google account you authorized");
   });
 
-  it("Microsoft Ads says a new refresh token is due every 90 days", async () => {
+  it("Microsoft Ads says when a new refresh token is due", async () => {
     const t = await load();
     const guide = text(t.guide(t.form("microsoft_ads")));
     for (const words of [
-      "enter a new refresh token about every 90 days",
-      "Foundry can’t renew it",
+      "Foundry renews the refresh token at every sync",
+      "if no sync runs for about 90 days",
       "Edit connection with the client secret and developer token",
     ])
       expect(guide).toContain(words);
@@ -779,6 +779,15 @@ describe("database guides", () => {
       'ALTER DEFAULT PRIVILEGES IN SCHEMA "sales" GRANT SELECT ON TABLES TO foundry_readonly;',
     );
     expect(out).not.toContain("CREATE PUBLICATION");
+  });
+
+  // Supabase's tables have row-level security, which hides rows from a role
+  // it isn't bypassed for; elsewhere the role reads what it is granted.
+  it("Supabase's role reads past row-level security", async () => {
+    const t = await load();
+    const bypass = "ALTER ROLE foundry_readonly WITH BYPASSRLS;";
+    expect(text(t.guide(t.form("postgres", {}), "supabase"))).toContain(bypass);
+    expect(text(t.guide(t.form("postgres", {})))).not.toContain(bypass);
   });
 
   it("PostgreSQL's change data capture says the log, the grant and the publication", async () => {
@@ -1318,6 +1327,12 @@ describe("database guides", () => {
       "10,000 files, 200 tables and 20 GiB, and a table up to 2 GiB as stored, 2 GiB uncompressed and 2,000,000 rows.",
     );
     expect(out).toContain("Glacier");
+    // An install reads more, as its settings have it.
+    vi.stubEnv("NEXT_PUBLIC_FOUNDRY_MODE", "local");
+    const local = await load();
+    expect(text(local.guide(local.form("s3")))).toContain(
+      "10,000 files, 200 tables and 100 GiB, and a table up to 4 GiB as stored, 4 GiB uncompressed and 100,000,000 rows, unless your install’s settings say otherwise. A table with a file in Glacier",
+    );
   });
 
   it("S3 says where each other store makes its key and what its endpoint is", async () => {

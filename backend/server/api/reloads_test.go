@@ -12,7 +12,6 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
-	"github.com/helixdb/helix-foundry/backend/config"
 	"github.com/helixdb/helix-foundry/backend/host/ports"
 	"github.com/helixdb/helix-foundry/backend/ontology/engine"
 	foundryv1 "github.com/helixdb/helix-foundry/backend/pb/gen/go/helix/foundry/v1"
@@ -339,8 +338,7 @@ func TestReloadFoundryLoadRefusals(t *testing.T) {
 		many[i] = fmt.Sprintf("s%d", i)
 	}
 	selection := foundrymodel.ErrFoundryReloadSubgraphs.Error()
-	defaults := config.Defaults()
-	spent := fmt.Sprintf("the workspace has spent this month's $%.2f of loads", float64(defaults.Foundry.Graph.MonthBudget(time.Now()).CapMicros)/1e6)
+	spent := "the workspace has spent this month's budget for loads"
 	for _, c := range []struct {
 		name    string
 		ctx     context.Context
@@ -396,7 +394,7 @@ func TestReloadFoundryLoadRefusals(t *testing.T) {
 		}, req: func(r *foundryv1.ReloadFoundryLoadRequest) { r.VersionId = ptr("v8") },
 			code: codes.FailedPrecondition, message: foundrymodel.FoundryReloadFromWhole(7, 8).Message},
 		{name: "the month spent", setup: func(s *Service, st *reloadStore) {
-			st.spent = s.deps.Cfg.Foundry.Graph.MonthBudget(time.Now()).CapMicros
+			st.spent = int64(s.deps.Cfg.Foundry.Graph.MonthBudget(time.Now()).CapMicros)
 		}, code: codes.FailedPrecondition, message: spent},
 		{name: "a name the version doesn't declare", req: func(r *foundryv1.ReloadFoundryLoadRequest) { r.Subgraphs = []string{"billing", "ops"} },
 			code: codes.InvalidArgument, message: "v8 declares no subgraph `ops`"},

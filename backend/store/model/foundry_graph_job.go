@@ -174,6 +174,9 @@ type FoundryGraphJob struct {
 	// Continuable is a load job that ended failed for a reason a later job of
 	// the same load may get past (FoundryGraphJobOutcome.Continuable).
 	Continuable bool
+	// AwaitsAllowance is a job the workspace's AI allowance stopped, whose
+	// load goes on once there is more (FoundryGraphJobOutcome.AwaitsAllowance).
+	AwaitsAllowance bool
 	// Sources are the snapshots a load job reads, pinned on its first
 	// attempt; a reload's, pinned when it is queued, and those of a load job
 	// that continues a load, which the job that failed pinned.
@@ -191,8 +194,14 @@ type FoundryGraphJob struct {
 	RefreshesLoadID *string
 }
 
+// FoundryAllowanceToken, with the id of the job the workspace's AI allowance
+// stopped, is the client token of the job that goes on from it on its own
+// (store.QueueFoundryAllowanceWake).
+const FoundryAllowanceToken = "allowance:"
+
 // Continues reports a load job that continues a load an earlier job left
-// failed: it writes that load, whose id isn't its own.
+// failed, or that the workspace's AI allowance stopped: it writes that load,
+// whose id isn't its own.
 func (j *FoundryGraphJob) Continues() bool {
 	return j.Kind == FoundryGraphJobLoad && j.ID != j.LoadID
 }
@@ -264,6 +273,11 @@ type FoundryGraphJobOutcome struct {
 	// ready one would, so they are read again (QueueFoundryReread); one a
 	// budget stopped waits for a person.
 	ModelUnread bool
+	// AwaitsAllowance means the workspace's AI allowance stopped the job's
+	// work, not a cap of its own: with Status budget_exhausted the job's, and
+	// with succeeded a resend's fill, paused. The work goes on by itself once
+	// there is more (store.QueueFoundryAllowanceWake).
+	AwaitsAllowance bool
 	// Continuable, only with Status failed, means what failed the job may
 	// have passed: its attempts ran out, or no document could be read. A load
 	// job's load can then be continued (store.RetryFoundryLoad); one refused
@@ -312,22 +326,23 @@ const (
 // FoundryGraphBudget is a workspace's monthly cap on graph spend: work is
 // queued, and spends, only while the jobs created since Since spent under
 // its cap (CapFor). Work no person started stops ReserveMicros (one job's
-// cap) short of CapMicros, so a backlog nobody asked for always leaves a
-// person one job's worth of the month.
+// cap, or half a small month) short of CapMicros, so a backlog nobody asked
+// for always leaves a person that much of the month.
 type FoundryGraphBudget struct {
 	Since         time.Time
-	CapMicros     int64
+	CapMicros     Cap
 	ReserveMicros int64
 }
 
 // CapFor is the month's cap for a job requestedBy a person, or by nobody
 // (nil): a refresh, or an extract no one asked for, stops ReserveMicros
-// short of CapMicros.
-func (b FoundryGraphBudget) CapFor(requestedBy *string) int64 {
-	if requestedBy == nil {
-		return b.CapMicros - b.ReserveMicros
+// short of CapMicros, and is held back at nothing by no cap.
+func (b FoundryGraphBudget) CapFor(requestedBy *string) Cap {
+	if requestedBy != nil || b.CapMicros == NoCap {
+		return b.CapMicros
 	}
-	return b.CapMicros
+	// Never below 0, where a reserve past the cap could read as NoCap.
+	return max(b.CapMicros-Cap(b.ReserveMicros), 0)
 }
 
 // FoundrySetAllowance is what work no person started (refreshes, and
@@ -335,11 +350,12 @@ func (b FoundryGraphBudget) CapFor(requestedBy *string) int64 {
 // documents of the sets one connector kind owns, in millionths of a US
 // dollar: SetMicros on each set, and WorkspaceMicros on all of a
 // workspace's sets of the kind together. Both are positive
-// (config.FoundryConfig.SetAllowances). It bounds that work within the
-// graph budget's share for it (FoundryGraphBudget.CapFor), never beyond.
+// (config.Foundry.SetAllowances), or NoCap once the workspace's AI allowance
+// decides instead. It bounds that work within the graph budget's share for it
+// (FoundryGraphBudget.CapFor), never beyond.
 type FoundrySetAllowance struct {
-	SetMicros       int64
-	WorkspaceMicros int64
+	SetMicros       Cap
+	WorkspaceMicros Cap
 }
 
 // FoundryDocumentSetSpend is what work no person started spent, in

@@ -53,6 +53,8 @@ type memoryStore struct {
 	// checked counts the tokens vended.
 	breaks  []string
 	checked int
+	// renewErr fails every renewed credential's store.
+	renewErr error
 	// discarded are the cursors a sync of an older account generation
 	// wrote, which the store dropped.
 	discarded []string
@@ -143,6 +145,18 @@ func (m *memoryStore) BreakConnectorAccount(_ context.Context, _, connectorID st
 func (m *memoryStore) MarkConnectorAccountChecked(context.Context, string, string) error {
 	m.checked++
 	return nil
+}
+
+func (m *memoryStore) RenewConnectorSecret(_ context.Context, workspaceID, connectorID string, was, sealed []byte, keyID string) (bool, error) {
+	if m.renewErr != nil {
+		return false, m.renewErr
+	}
+	c := m.connectors[connectorID]
+	if c == nil || c.WorkspaceID != workspaceID || !bytes.Equal(c.SecretCiphertext, was) {
+		return false, nil
+	}
+	c.SecretCiphertext, c.SecretKeyID = sealed, keyID
+	return true, nil
 }
 
 func (m *memoryStore) WorkspaceDeleting(_ context.Context, id string) (bool, error) {
@@ -350,18 +364,9 @@ func (m *memorySnapshots) Delete(_ context.Context, key string) error {
 	return nil
 }
 
-// testPlans is the default catalog, Free, Pro and Max, with the test's fake kind on every plan.
-func testPlans() []config.PlanConfig {
-	plans := config.DefaultPlans()
-	for i := range plans {
-		plans[i].Kinds = append(plans[i].Kinds, "fake")
-	}
-	return plans
-}
-
 func catalog(t *testing.T) *foundryplan.Catalog {
 	t.Helper()
-	c, err := foundryplan.NewCatalog(testPlans(), nil)
+	c, err := foundryplan.NewCatalog(config.DefaultPlans())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -375,7 +380,7 @@ type plan struct {
 }
 
 func (p plan) Status(_ context.Context, _ string) (foundryplan.Status, error) {
-	c, err := foundryplan.NewCatalog(testPlans(), nil)
+	c, err := foundryplan.NewCatalog(config.DefaultPlans())
 	if err != nil {
 		return foundryplan.Status{}, err
 	}
@@ -442,6 +447,8 @@ func newFixture(t *testing.T, stripeURL, kind string, settings string, p planRea
 			MonthBudget: func(time.Time) model.FoundryGraphBudget {
 				return model.FoundryGraphBudget{CapMicros: 50e6, ReserveMicros: 10e6}
 			},
+			Allowances: func(time.Time) map[string]model.FoundrySetAllowance { return nil },
+			AIUsedUp:   func(context.Context, string) (bool, error) { return store.aiUsedUp, nil },
 		},
 		store: store, snapshots: snapshots, documents: documents,
 		sync: newSync("sync-1"),
@@ -602,25 +609,27 @@ func TestSyncerRun(t *testing.T) {
 			t.Fatalf("failure = %+v", fl)
 		}
 	})
-	// A workspace that dropped to Free stops syncing its databases; buying Pro again is the fix.
-	t.Run("stops a paid kind on a free workspace", func(t *testing.T) {
-		f := newFixture(t, "http://unused", "mysql", `{"host":"127.0.0.1","port":1,"database":"x","user":"u","disable_tls":true}`, plan{code: "free"})
+	// The deployment's list decides which kinds sync, whatever the plan.
+	t.Run("stops a kind switched off", func(t *testing.T) {
+		f := newFixture(t, stripeServer(t, http.StatusOK), "stripe", `{"mode":"test"}`, plan{code: "max"})
+		f.syncer.Catalog = f.syncer.Catalog.Offering([]string{"mysql"})
 		_, err := f.syncer.Run(context.Background(), f.sync)
-		if fl := failure(t, err); !fl.Permanent || !fl.PlanRequired || fl.Message != "this connector needs Foundry Pro" {
+		if fl := failure(t, err); !fl.Permanent || !fl.NotOffered || fl.Message != "Stripe connections are switched off here" {
 			t.Fatalf("failure = %+v", fl)
 		}
 	})
-	// An Autumn outage must neither stop a Free connector nor open a paid one.
-	t.Run("runs a free kind on Free's rules while the plan can't be read", func(t *testing.T) {
-		f := newFixture(t, stripeServer(t, http.StatusOK), "stripe", `{"mode":"test"}`, plan{err: errors.New("autumn down")})
+	// A sync whose plan can't be read is tried again rather than run on a
+	// guess: Free's rules would read every table in full and drop the cursor.
+	t.Run("waits while the plan can't be read", func(t *testing.T) {
+		f := newFixture(t, stripeServer(t, http.StatusOK), "stripe", `{"mode":"test"}`, plan{err: errors.New("billing is away")})
+		const cursor = `{"since":"evt_1"}`
+		f.store.connectors["conn-1"].ChangeCursor = json.RawMessage(cursor)
 		res, err := f.syncer.Run(context.Background(), f.sync)
-		if err != nil || res.Plan.Code != "free" {
-			t.Fatalf("Run = (%+v, %v)", res, err)
+		if fl := failure(t, err); fl.Permanent || fl.TablesFailed || res.Plan != nil {
+			t.Fatalf("failure = %+v, plan = %+v", fl, res.Plan)
 		}
-		g := newFixture(t, "http://unused", "mysql", `{"host":"127.0.0.1","port":1,"database":"x","user":"u","disable_tls":true}`, plan{err: errors.New("autumn down")})
-		_, err = g.syncer.Run(context.Background(), g.sync)
-		if fl := failure(t, err); fl.Permanent {
-			t.Fatalf("failure = %+v, want a retry", fl)
+		if got := string(f.store.connectors["conn-1"].ChangeCursor); got != cursor || len(f.store.tables) != 0 {
+			t.Fatalf("cursor = %s, tables = %v", got, f.store.tables)
 		}
 	})
 	// A key the provider rejects comes back every time until someone enters
@@ -1958,11 +1967,11 @@ func TestSyncerChanges(t *testing.T) {
 			}
 		}
 	})
-	// A new followed table that fails alone would leave nothing saying the
-	// cursor covers it, and every later sync would read in full, so it
-	// fails the sync for good, as before tables failed alone.
-	t.Run("fails for good when a new table it follows goes over a limit", func(t *testing.T) {
+	// A new followed table over a limit has no row to say the cursor covers
+	// it, so the cursor says it was tried: it is left out and the rest go on.
+	t.Run("leaves out a new table it follows that goes over a limit", func(t *testing.T) {
 		kind := ordersKind(`{"id":1}`)
+		kind.start = json.RawMessage(`{"c":0}`)
 		f := newChangeFixture(t, kind, "pro")
 		if _, err := f.syncer.Run(context.Background(), f.sync); err != nil {
 			t.Fatal(err)
@@ -1971,11 +1980,42 @@ func TestSyncerChanges(t *testing.T) {
 		kind.rows["items"] = []string{`{"id":1}`, `{"id":2}`, `{"id":3}`}
 		f.syncer.MaxRows = 2
 		res, err := f.syncer.Run(context.Background(), newSync("sync-2"))
-		if fl := failure(t, err); !fl.Permanent || fl.TablesFailed || fl.Message != "table items has more than 2 rows, the most one table may hold" {
+		if fl := failure(t, err); fl.Permanent || !fl.TablesFailed ||
+			fl.Message != "table items has more than 2 rows, the most one table may hold; the other tables synced" {
 			t.Fatalf("failure = %+v", fl)
 		}
 		if res.Mode != model.ConnectorSyncFull || f.store.tables["items"] != nil || f.store.tables["orders"] == nil {
 			t.Fatalf("mode = %s, tables = %v", res.Mode, f.store.tables)
+		}
+		kind.synced = nil
+		res, err = f.syncer.Run(context.Background(), newSync("sync-3"))
+		if fl := failure(t, err); !fl.TablesFailed || res.Mode != model.ConnectorSyncChanges || len(kind.synced) != 0 {
+			t.Fatalf("sync-3: failure = %+v, mode = %s, synced = %v", fl, res.Mode, kind.synced)
+		}
+	})
+	// A change read that follows nothing but a table left out holds nothing
+	// on the source: a replication slot no one reads would fill its disk.
+	t.Run("gives back what it held once the only table it follows is left out", func(t *testing.T) {
+		kind := ordersKind(`{"id":1}`)
+		kind.start = json.RawMessage(`{"c":0}`)
+		kind.discovery.Tables = []connector.Table{{Name: "items", PrimaryKey: []string{"id"}}, {Name: "orders"}}
+		kind.rows["items"] = []string{`{"id":1}`, `{"id":2}`, `{"id":3}`}
+		f := newChangeFixture(t, kind, "pro")
+		f.syncer.MaxRows = 2
+		for i, released := range []int{0, 1, 1} {
+			if _, err := f.syncer.Run(context.Background(), newSync(fmt.Sprintf("sync-%d", i+1))); !failure(t, err).TablesFailed || len(kind.released) != released {
+				t.Fatalf("sync-%d: err = %v, released = %v", i+1, err, kind.released)
+			}
+		}
+		if kind.starts != 1 || len(connector.FullReadTries(f.store.connectors["conn-1"].ChangeCursor)) != 1 {
+			t.Fatalf("starts = %d, cursor = %s", kind.starts, f.store.connectors["conn-1"].ChangeCursor)
+		}
+		// Its next read, an interval later, holds it again.
+		f.syncer.Now = func() time.Time { return time.Now().Add(25 * time.Hour) }
+		kind.rows["items"] = kind.rows["items"][:1]
+		if _, err := f.syncer.Run(context.Background(), newSync("sync-4")); err != nil || kind.starts != 2 || len(kind.released) != 1 ||
+			string(f.store.connectors["conn-1"].ChangeCursor) != `{"c":0}` {
+			t.Fatalf("err = %v, starts = %d, released = %v, cursor = %s", err, kind.starts, kind.released, f.store.connectors["conn-1"].ChangeCursor)
 		}
 	})
 	// Only a table whose content moved makes the graphs that read it stale.
@@ -2603,7 +2643,9 @@ func TestSyncerEventSourceDocuments(t *testing.T) {
 	log := &eventLog{store: f.store, objects: f.snapshots}
 	f.syncer.Catalog = connector.NewCatalog(connector.DefaultEndpoints(), connector.Guard{}, connector.S3Options{}, connector.EventsOptions{
 		Batches: log, Objects: f.snapshots, Budget: events.ReadBudget{Batches: 1000, Pieces: 50000, Bytes: 128 << 20}, Extracted: 2})
-	f.syncer.Allowances = map[string]model.FoundrySetAllowance{"events": {SetMicros: 5e6, WorkspaceMicros: 20e6}}
+	f.syncer.Allowances = func(time.Time) map[string]model.FoundrySetAllowance {
+		return map[string]model.FoundrySetAllowance{"events": {SetMicros: 5e6, WorkspaceMicros: 20e6}}
+	}
 	body := func(id, reply string) string { return fmt.Sprintf("# %s\n\n- Piece: %s\n\n%s", reply, id, reply) }
 	at := func(seq int) time.Time { return time.Date(2026, 10, 24, 12, 0, seq, 0, time.UTC) }
 	syncAs := func(id string, mode model.ConnectorSyncMode) {
@@ -2709,7 +2751,9 @@ func TestSyncerEventSourceResend(t *testing.T) {
 	log := &eventLog{store: f.store, objects: f.snapshots}
 	f.syncer.Catalog = connector.NewCatalog(connector.DefaultEndpoints(), connector.Guard{}, connector.S3Options{}, connector.EventsOptions{
 		Batches: log, Objects: f.snapshots, Budget: events.ReadBudget{Batches: 1000, Pieces: 50000, Bytes: 128 << 20}, Extracted: window})
-	f.syncer.Allowances = map[string]model.FoundrySetAllowance{"events": {SetMicros: 5e6, WorkspaceMicros: 20e6}}
+	f.syncer.Allowances = func(time.Time) map[string]model.FoundrySetAllowance {
+		return map[string]model.FoundrySetAllowance{"events": {SetMicros: 5e6, WorkspaceMicros: 20e6}}
+	}
 	f.syncer.MaxRows = 2000
 	pieces := func(prefix string, n int) []string {
 		out := make([]string, n)

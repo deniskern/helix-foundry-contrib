@@ -4,13 +4,14 @@ import (
 	"fmt"
 	"html/template"
 	"net/url"
-	"regexp"
 	"strings"
 	"time"
 	"unicode"
 	"unicode/utf8"
 
 	"github.com/helixdb/helix-foundry/backend/host/ports"
+	foundryplan "github.com/helixdb/helix-foundry/backend/host/ports/plan"
+	"github.com/helixdb/helix-foundry/backend/pkg/weblink"
 )
 
 // message is an email before its greeting, which names its recipient: its
@@ -78,6 +79,11 @@ func (s site) automation(workspaceID, automationID string) string {
 // automationRun is a run's page, its steps on the agent's canvas.
 func (s site) automationRun(workspaceID, automationID, runID string) string {
 	return string(s) + "/agents/" + url.PathEscape(automationID) + "/runs/" + url.PathEscape(runID) + "?workspace=" + url.QueryEscape(workspaceID)
+}
+
+// plan is the workspace's plan page, where an owner adds a card.
+func (s site) plan(workspaceID string) string {
+	return string(s) + "/settings/billing?workspace=" + url.QueryEscape(workspaceID)
 }
 
 // connect is where a new ontology starts from the workspace's own data.
@@ -174,7 +180,7 @@ func loadReady(start, ask, overview string) message {
 // model failing them. Without why, it was the budget, as a partial load
 // always was before the model's failures made one.
 func loadPartial(start, why, ask, overview string) message {
-	first := start + " is loaded, though the load stopped at this month's budget, so some of its documents weren't read."
+	first := start + " is loaded, though the load stopped before it read all of its documents."
 	if why = sentence(why); why != "" {
 		first = start + " is loaded, though not all of its documents were read: " + why
 	}
@@ -225,6 +231,48 @@ func draftQuestions(name, start string, due time.Time, overview string) message 
 		{Text: "Foundry's agent is drafting " + name + " and needs a few answers from you before it can finish."},
 		{Text: "Answer them:", Link: overview},
 		{Text: "If no one answers by " + due.UTC().Format("January 2") + ", it carries on with its own best guesses."},
+	}}
+}
+
+// planDay is a day as a trial's emails name it, in UTC: they go to someone
+// whose time zone Foundry doesn't know.
+func planDay(at time.Time) string { return at.UTC().Format("2 January") }
+
+// trialDays is how many days of Pro trial t is.
+func trialDays(t foundryplan.Trialing) string {
+	days := fmt.Sprintf("%.0f", t.End.Sub(t.Start).Hours()/24)
+	if days == "1" {
+		return "1 day"
+	}
+	return days + " days"
+}
+
+// trialLaunch tells an owner their workspace has a trial, t, from a day to
+// come. Like the two below it is about their own work, so it has no topic.
+func trialLaunch(t foundryplan.Trialing, page string) message {
+	return message{subject: "Your workspace gets " + trialDays(t) + " of Foundry Pro", paragraphs: []paragraph{
+		{Text: "From " + planDay(t.Start) + " your workspace has " + trialDays(t) + " of Foundry Pro. After that it needs a card to keep syncing and answering."},
+		{Text: "Everything you've built stays readable, and we keep your data for at least 60 days."},
+		{Text: "See your plan:", Link: page},
+	}}
+}
+
+// trialEnding tells an owner the day trial t ends.
+func trialEnding(t foundryplan.Trialing, page string) message {
+	end := " of Pro end on "
+	if trialDays(t) == "1 day" {
+		end = " of Pro ends on "
+	}
+	return message{subject: "Your Foundry trial ends on " + planDay(t.End), paragraphs: []paragraph{
+		{Text: "Your " + trialDays(t) + end + planDay(t.End) + ". Add a card to keep going:", Link: page},
+	}}
+}
+
+// trialEnded tells an owner their trial is over, and what stopped.
+func trialEnded(page string) message {
+	return message{subject: "Your Foundry trial has ended", paragraphs: []paragraph{
+		{Text: "Syncs, loads, questions and agents have stopped. Everything stays readable, and we keep your data for at least 60 days."},
+		{Text: "Add a card and they start again:", Link: page},
 	}}
 }
 
@@ -280,26 +328,12 @@ func reminderEmail(n int, last bool, home string) message {
 	return m
 }
 
-// links finds what reads as a link in text a model wrote, or what a mail
-// client would make one of: an automation's Assistant step's summary, which
-// may quote what it read. It takes a URL with a scheme (or one of the schemes
-// written without slashes, such as mailto:), www., an email address, an IPv4
-// address, and a bare domain: labels, a dot and a top-level domain of
-// letters, with any port or path after it. A file name such as report.pdf
-// reads as a domain too, and goes with them: Gmail and Outlook link names
-// under top-level domains like .zip and .mov.
-var links = regexp.MustCompile(`(?i)` +
-	`(?:\b[a-z][a-z0-9+.-]*://|\bwww\.)\S*` +
-	`|\b(?:mailto|tel|sms|callto|javascript|data|file|news|xmpp):\S+` +
-	`|[\p{L}\p{N}._%+-]+@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)+` +
-	`|\b\d{1,3}(?:\.\d{1,3}){3}(?:[:/?#]\S*)?` +
-	`|(?:[\p{L}\p{N}](?:[\p{L}\p{N}-]*[\p{L}\p{N}])?\.)+(?:xn--[a-z0-9-]+|\p{L}{2,63})(?:[:/?#]\S*)?`)
-
 // unlinked is a model's text for an email: on one line per paragraph, with
 // every link taken out, so an email never carries a link that text a
-// workspace's documents planted in an answer put there.
+// workspace's documents planted in an answer put there: an automation's
+// Assistant step's summary, say, which may quote what it read.
 func unlinked(text string) string {
-	return strings.TrimSpace(links.ReplaceAllString(text, "[link removed]"))
+	return strings.TrimSpace(weblink.Pattern.ReplaceAllString(text, "[link removed]"))
 }
 
 // automationNoticeName is how the emails call an agent: its name on one

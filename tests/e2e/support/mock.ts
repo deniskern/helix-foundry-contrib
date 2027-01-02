@@ -8,7 +8,11 @@ import {
   type Request,
 } from "@playwright/test";
 import { e2ePorts } from "../../../mock/env";
-import type { FoundryLoadSource } from "../../../src/shared/wfe";
+import type { PlanKnob } from "../../../mock/routes/billing";
+import type {
+  FoundryLoadSource,
+  WorkspaceGateReason,
+} from "../../../src/shared/wfe";
 
 // Talks to the mock WFE's test hooks, and signs in through its fake WorkOS
 // page. Every test starts from a freshly seeded mock.
@@ -23,6 +27,14 @@ export type MockStats = {
   requests: string[];
 };
 
+export type MockEmail = {
+  from: string;
+  to: string[];
+  cc: string[];
+  subject: string;
+  body: string;
+  below: string;
+};
 export const mock = {
   reset: () => fetch(`${MOCK}/__mock/reset`, { method: "POST" }),
   stats: async (): Promise<MockStats> =>
@@ -53,6 +65,9 @@ export const mock = {
       workspaceId: string | null;
     }[]
   > => (await (await fetch(`${MOCK}/__mock/feedback`)).json()).feedback,
+  /** What the mock Google sent, oldest first, and the drafts it holds (mock/routes/gmail-drafts.ts). */
+  gmail: async (): Promise<Record<"sent" | "drafts", MockEmail[]>> =>
+    (await fetch(`${MOCK}/__mock/gmail`)).json(),
   /** The pending invitations' emailed links (mock/invited.ts). */
   invitationLinks: async (): Promise<
     { email: string; workspaceId: string; link: string }[]
@@ -69,8 +84,17 @@ export const mock = {
     accessTokenTtlSeconds?: number;
     allowedRegions?: string[];
     checkoutCardOnFile?: boolean;
-    // A cancelled Foundry plan has reached its period end: Free from then.
+    // A cancelled Foundry plan has reached its period end: ended from then
+    // where trials are on, else Free.
     foundryPeriodEnded?: boolean;
+    // Paid Foundry plans' last invoice is unpaid.
+    foundryPastDue?: boolean;
+    // Trials are on (mock/routes/billing.ts): a Free workspace gets one of
+    // so many days as someone opens it, or none, as its owner or someone at
+    // their company had one; and a workspace put in a state by its id.
+    foundryTrialDays?: number;
+    foundryTrialRefused?: boolean;
+    foundryPlans?: Record<string, PlanKnob>;
     allowedEmails?: string[];
     // A generation's queued and running time, and how it ends ("auth": the
     // provider refused the workspace's key).
@@ -150,12 +174,7 @@ export const mock = {
     // WORKSPACE_GATE_REASON_NO_SUBSCRIPTION is a lapsed plan, which a new
     // database needs and is not granted again. By default every workspace
     // has a plan: a new workspace gets its free one with its first database.
-    helixGate?:
-      | "WORKSPACE_GATE_REASON_NO_SUBSCRIPTION"
-      | "WORKSPACE_GATE_REASON_SUBSCRIPTION_UNPAID"
-      | "WORKSPACE_GATE_REASON_QUOTA_EXHAUSTED"
-      | "WORKSPACE_GATE_REASON_CREDIT_EXHAUSTED"
-      | "WORKSPACE_GATE_REASON_WORKSPACE_DELINQUENT";
+    helixGate?: WorkspaceGateReason;
     // Ontologies come without their project, tenant and database name, as
     // for a member who can't read the database's project.
     ontologyDatabaseHidden?: boolean;
@@ -185,7 +204,6 @@ export const mock = {
     askMarkup?: boolean;
     // false: answers as a 3.10.0 engine did, without outputs or visuals.
     askVisuals?: boolean;
-    askSpentUsdMicros?: number;
     // Founder (mock/routes/agent.ts): each event's time, how a turn
     // ends otherwise (or a call a limit kept from running), and how long a
     // card's confirmation lives (5 minutes).
@@ -265,9 +283,12 @@ export const mock = {
     // (1 s by default), and the caps every table has, to fill one.
     eventSyncMs?: number;
     eventCaps?: { maxRows: number; maxBytes: number };
-    // Every API source's allowance for the month is spent: a set holding
-    // documents is paused, and jobs no person started hold its pieces back.
-    eventSetAllowanceSpent?: boolean;
+    // How much of the AI its plan includes every workspace has used, in
+    // thousandths (mock/allowance.ts): 1000 is used up, null can't be read.
+    aiUsedPermille?: number | null;
+    // false: the day what plans include decides hasn't come, and nothing says
+    // how much is used.
+    aiAllowanceDecides?: boolean;
     // Settings › AI models: how long a save's test takes, and a test that
     // runs out of time.
     aiProbeMs?: number;
@@ -385,6 +406,35 @@ export const mock = {
     slackSearchScopes?: string[];
     slackSearchRevoked?: boolean;
     slackConnectUser?: string;
+    // A person's own Gmail for Founder: offered, the workspace on its own AI
+    // provider, Google ending the sign-in at the next read, Google asking the
+    // person before each read of outside mail, how long its questions stay
+    // open, Founder writing which choice to make, and how many days ahead a
+    // chat's 30 are read (mock/routes/gmail.ts). Then Founder drafting
+    // emails: offered, what Google does with a Send, text Gmail puts after the
+    // email a reply answers, and how long a lost Send takes to settle
+    // (mock/routes/gmail-drafts.ts).
+    gmail?: boolean;
+    gmailOwnProvider?: boolean;
+    gmailRevoked?: boolean;
+    gmailNeedsApproval?: boolean;
+    gmailApprovalMs?: number;
+    gmailUrges?: boolean;
+    gmailClockDays?: number;
+    gmailSend?: boolean;
+    gmailSendOutcome?:
+      | "sent"
+      | "lost"
+      | "lost_late"
+      | "lost_unsent"
+      | "gone"
+      | "away"
+      | "blocked"
+      | "limit"
+      | "asks"
+      | "asks_draft";
+    gmailAdds?: string;
+    gmailCheckMs?: number;
     slackBackfillMs?: number;
     slackLossyDays?: number;
   }) =>

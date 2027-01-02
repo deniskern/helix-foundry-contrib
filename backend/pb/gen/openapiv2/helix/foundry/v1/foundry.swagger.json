@@ -675,6 +675,134 @@
         ]
       }
     },
+    "/v1/workspaces/{workspaceId}/foundry/agent/gmail-drafts/{id}": {
+      "get": {
+        "summary": "An email Founder drafted for the caller in a thread of theirs, which its\nstep's draft_id names (helix_foundry_gmail_draft). These three are for the\nperson themselves, calling from Foundry's site: PERMISSION_DENIED for a\nkey, an agent or anything else that acts as them, Founder included, and\nNOT_FOUND for anyone else's draft.",
+        "description": "Reading it also settles a Send whose answer was lost, once 2 minutes\npassed since: read a SENDING one again until it is something else.",
+        "operationId": "FoundryService_GetFoundryGmailDraft",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/v1FoundryGmailDraftResponse"
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "schema": {
+              "$ref": "#/definitions/rpcStatus"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "workspaceId",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "FoundryService"
+        ]
+      }
+    },
+    "/v1/workspaces/{workspaceId}/foundry/agent/gmail-drafts/{id}:close": {
+      "post": {
+        "summary": "Ends the draft for good, unsent. One being sent, or over, is answered as\nit stands. With the email, FAILED_PRECONDITION FOUNDRY_GMAIL_DRAFT_CHANGED\nfor another revision than the draft's now.",
+        "operationId": "FoundryService_CloseFoundryGmailDraft",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/v1FoundryGmailDraftResponse"
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "schema": {
+              "$ref": "#/definitions/rpcStatus"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "workspaceId",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/FoundryServiceCloseFoundryGmailDraftBody"
+            }
+          }
+        ],
+        "tags": [
+          "FoundryService"
+        ]
+      }
+    },
+    "/v1/workspaces/{workspaceId}/foundry/agent/gmail-drafts/{id}:send": {
+      "post": {
+        "summary": "Sends the email as the caller, by a draft in their own Gmail, or answers\nthe question Google asked about it. The answer is the draft as it then\nstands, whatever came of it: SENT, ASKING with Google's question, OPEN\nwith why nothing was sent, or SENDING while that isn't known. A draft\nalready sending or over is answered as it stands, and nothing is sent\nagain: never repeat this call. INVALID_ARGUMENT: a recipient that isn't a\nplain address, or past an email's limits. FAILED_PRECONDITION:\nFOUNDRY_GMAIL_DRAFT_CHANGED (another revision than the draft's now),\nFOUNDRY_GMAIL_QUESTION_CLOSED (Google asks something else now, or\nnothing), FOUNDRY_GMAIL_DISABLED, FOUNDRY_AGENT_DISABLED,\nFOUNDRY_GMAIL_SEND_DISABLED, FOUNDRY_GMAIL_NEEDS_SIGN_IN (Google ended\ntheir sign-in), FOUNDRY_GMAIL_NEEDS_SENDING (Google hasn't let Foundry\nsend as them: StartFoundryGmail with send).",
+        "operationId": "FoundryService_SendFoundryGmailDraft",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/v1FoundryGmailDraftResponse"
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "schema": {
+              "$ref": "#/definitions/rpcStatus"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "workspaceId",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/FoundryServiceSendFoundryGmailDraftBody"
+            }
+          }
+        ],
+        "tags": [
+          "FoundryService"
+        ]
+      }
+    },
     "/v1/workspaces/{workspaceId}/foundry/agent/host-pairings": {
       "post": {
         "operationId": "FoundryService_CreateFoundryAgentHostPairing",
@@ -1612,7 +1740,8 @@
               "FOUNDRY_AUDIT_AREA_ACCESS",
               "FOUNDRY_AUDIT_AREA_SLACK",
               "FOUNDRY_AUDIT_AREA_SETTINGS",
-              "FOUNDRY_AUDIT_AREA_AUDIT"
+              "FOUNDRY_AUDIT_AREA_AUDIT",
+              "FOUNDRY_AUDIT_AREA_GMAIL"
             ],
             "default": "FOUNDRY_AUDIT_AREA_UNSPECIFIED"
           },
@@ -1751,7 +1880,11 @@
               "FOUNDRY_AUDIT_ACTION_ONTOLOGY_PLAN_RUN",
               "FOUNDRY_AUDIT_ACTION_ONTOLOGY_SUBGRAPH_VERIFIED",
               "FOUNDRY_AUDIT_ACTION_LOAD_RELOADED",
-              "FOUNDRY_AUDIT_ACTION_LOAD_RETRIED"
+              "FOUNDRY_AUDIT_ACTION_LOAD_RETRIED",
+              "FOUNDRY_AUDIT_ACTION_GMAIL_CONNECT_STARTED",
+              "FOUNDRY_AUDIT_ACTION_GMAIL_CONNECTED",
+              "FOUNDRY_AUDIT_ACTION_GMAIL_DISCONNECTED",
+              "FOUNDRY_AUDIT_ACTION_GMAIL_SEND_PRESSED"
             ],
             "default": "FOUNDRY_AUDIT_ACTION_UNSPECIFIED"
           },
@@ -1797,7 +1930,8 @@
               "FOUNDRY_AUDIT_RESOURCE_TYPE_SLACK_LINK",
               "FOUNDRY_AUDIT_RESOURCE_TYPE_RELAY",
               "FOUNDRY_AUDIT_RESOURCE_TYPE_RELAY_LINK",
-              "FOUNDRY_AUDIT_RESOURCE_TYPE_ONTOLOGY_PLAN"
+              "FOUNDRY_AUDIT_RESOURCE_TYPE_ONTOLOGY_PLAN",
+              "FOUNDRY_AUDIT_RESOURCE_TYPE_GMAIL_ACCOUNT"
             ],
             "default": "FOUNDRY_AUDIT_RESOURCE_TYPE_UNSPECIFIED"
           },
@@ -1947,7 +2081,8 @@
               "FOUNDRY_AUDIT_AREA_ACCESS",
               "FOUNDRY_AUDIT_AREA_SLACK",
               "FOUNDRY_AUDIT_AREA_SETTINGS",
-              "FOUNDRY_AUDIT_AREA_AUDIT"
+              "FOUNDRY_AUDIT_AREA_AUDIT",
+              "FOUNDRY_AUDIT_AREA_GMAIL"
             ],
             "default": "FOUNDRY_AUDIT_AREA_UNSPECIFIED"
           },
@@ -2086,7 +2221,11 @@
               "FOUNDRY_AUDIT_ACTION_ONTOLOGY_PLAN_RUN",
               "FOUNDRY_AUDIT_ACTION_ONTOLOGY_SUBGRAPH_VERIFIED",
               "FOUNDRY_AUDIT_ACTION_LOAD_RELOADED",
-              "FOUNDRY_AUDIT_ACTION_LOAD_RETRIED"
+              "FOUNDRY_AUDIT_ACTION_LOAD_RETRIED",
+              "FOUNDRY_AUDIT_ACTION_GMAIL_CONNECT_STARTED",
+              "FOUNDRY_AUDIT_ACTION_GMAIL_CONNECTED",
+              "FOUNDRY_AUDIT_ACTION_GMAIL_DISCONNECTED",
+              "FOUNDRY_AUDIT_ACTION_GMAIL_SEND_PRESSED"
             ],
             "default": "FOUNDRY_AUDIT_ACTION_UNSPECIFIED"
           },
@@ -2132,7 +2271,8 @@
               "FOUNDRY_AUDIT_RESOURCE_TYPE_SLACK_LINK",
               "FOUNDRY_AUDIT_RESOURCE_TYPE_RELAY",
               "FOUNDRY_AUDIT_RESOURCE_TYPE_RELAY_LINK",
-              "FOUNDRY_AUDIT_RESOURCE_TYPE_ONTOLOGY_PLAN"
+              "FOUNDRY_AUDIT_RESOURCE_TYPE_ONTOLOGY_PLAN",
+              "FOUNDRY_AUDIT_RESOURCE_TYPE_GMAIL_ACCOUNT"
             ],
             "default": "FOUNDRY_AUDIT_RESOURCE_TYPE_UNSPECIFIED"
           },
@@ -4168,7 +4308,7 @@
           },
           {
             "name": "ids",
-            "description": "Only these documents, uploads or a connector's, deleted or not, in this\norder, on one page: at most 100, with no set_id or page_token\n(INVALID_ARGUMENT otherwise). An id the workspace has no document for\nis left out.",
+            "description": "Only these documents, uploads or a connector's, deleted or not, in this\norder, on one page: at most 100, with no set_id, page_token or page_size\n(INVALID_ARGUMENT otherwise). An id the workspace has no document for\nis left out.",
             "in": "query",
             "required": false,
             "type": "array",
@@ -4176,6 +4316,14 @@
               "type": "string"
             },
             "collectionFormat": "multi"
+          },
+          {
+            "name": "pageSize",
+            "description": "Documents a page: 50 when unset, at most 200 (INVALID_ARGUMENT\notherwise).",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
           }
         ],
         "tags": [
@@ -4484,7 +4632,7 @@
         ]
       },
       "post": {
-        "summary": "StartFoundryDeepRead queues a scanned PDF's deep read, which owners and\nadmins ask for, within the month's deep read budget. Once it reads, the\ndocument reads as its text, as a born-digital PDF does, and the loads\nthat hold it read it again.",
+        "summary": "StartFoundryDeepRead queues a scanned PDF's deep read, which owners and\nadmins ask for, within the month's deep read budget where there is one.\nOnce it reads, the document reads as its text, as a born-digital PDF\ndoes, and the loads that hold it read it again.",
         "operationId": "FoundryService_StartFoundryDeepRead",
         "responses": {
           "200": {
@@ -4630,6 +4778,145 @@
             "required": true,
             "schema": {
               "$ref": "#/definitions/FoundryServiceUpdateFoundryEnrichmentBody"
+            }
+          }
+        ],
+        "tags": [
+          "FoundryService"
+        ]
+      }
+    },
+    "/v1/workspaces/{workspaceId}/foundry/gmail": {
+      "get": {
+        "summary": "A person's own Gmail for Founder (foundry.gmail, hosted only, in the\nworkspaces it lists): each member signs in to Google themselves, and\nFounder then reads their mail live as them, in their own threads, keeping\nnone of it; and, where foundry.gmail.send is on, drafts emails that only\nthey can send (GetFoundryGmailDraft). Every member calls these for themselves, and\nno one's sign-in is answered to anyone else, owners and admins included.\nGet and Delete answer wherever foundry.gmail is off too, so a sign-in kept\nfrom before can be seen and removed.",
+        "description": "The caller's sign-in, and whether the workspace offers one.",
+        "operationId": "FoundryService_GetFoundryGmail",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/v1FoundryGmailResponse"
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "schema": {
+              "$ref": "#/definitions/rpcStatus"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "workspaceId",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "FoundryService"
+        ]
+      },
+      "delete": {
+        "summary": "Deletes the caller's sign-in and every thread that read mail through it,\nthen asks Google to revoke it (unless a sign-in to the same Google account\nin another workspace needs it): it is gone whatever Google says.\nNOT_FOUND without one.",
+        "operationId": "FoundryService_DeleteFoundryGmail",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/v1FoundryGmailResponse"
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "schema": {
+              "$ref": "#/definitions/rpcStatus"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "workspaceId",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "FoundryService"
+        ]
+      }
+    },
+    "/v1/workspaces/{workspaceId}/foundry/gmail:finish": {
+      "post": {
+        "summary": "Finishes the caller's sign-in with what Google returned to the site: the\nstate must be the caller's, of this workspace, unexpired and unspent\n(FOUNDRY_GMAIL_CONNECT_EXPIRED). Google's error in place of a code spends\nthe state and is FOUNDRY_GMAIL_CANCELLED, or FOUNDRY_GMAIL_BLOCKED_BY_ADMIN\nwhen their Google administrator refuses the app. Signing in again to the\nsame Google account keeps the threads that read its mail; to another one\nit is refused while theirs is live (FOUNDRY_GMAIL_OTHER_ACCOUNT), and\ndeletes them once Google has ended it. FAILED_PRECONDITION, besides\nStart's: FOUNDRY_GMAIL_REFUSED (Google refused the code, or gave nothing\nthat can be kept), FOUNDRY_GMAIL_SCOPES (reading Gmail wasn't allowed).\nSending that wasn't allowed is no refusal: FoundryGmail.sends says so.",
+        "operationId": "FoundryService_FinishFoundryGmail",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/v1FoundryGmailResponse"
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "schema": {
+              "$ref": "#/definitions/rpcStatus"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "workspaceId",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/FoundryServiceFinishFoundryGmailBody"
+            }
+          }
+        ],
+        "tags": [
+          "FoundryService"
+        ]
+      }
+    },
+    "/v1/workspaces/{workspaceId}/foundry/gmail:start": {
+      "post": {
+        "summary": "Starts the caller's sign-in: Google's page asking to read their Gmail,\nand, with send or for someone who let Foundry send before, to manage\ndrafts and send as them, whose state is bound to the caller and the workspace for ten minutes,\nonce, and which returns to the site's /gmail/connected.\nFAILED_PRECONDITION: FOUNDRY_GMAIL_DISABLED (foundry.gmail doesn't list\nthe workspace, or a standalone install), FOUNDRY_AGENT_DISABLED (Founder is\noff), FOUNDRY_GMAIL_OWN_AI_PROVIDER (the workspace runs Founder on its own\nAI provider, which mail is never sent to), and with send\nFOUNDRY_GMAIL_SEND_DISABLED (foundry.gmail.send is off).",
+        "operationId": "FoundryService_StartFoundryGmail",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/v1StartFoundryGmailResponse"
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "schema": {
+              "$ref": "#/definitions/rpcStatus"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "workspaceId",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/FoundryServiceStartFoundryGmailBody"
             }
           }
         ],
@@ -5070,6 +5357,14 @@
             "in": "query",
             "required": false,
             "type": "string"
+          },
+          {
+            "name": "pageSize",
+            "description": "Documents a page: 50 when unset, at most 200 (INVALID_ARGUMENT\notherwise).",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
           }
         ],
         "tags": [
@@ -9323,7 +9618,7 @@
           "description": "Where the Analyst reads, on a version with subgraphs: auto (it routes,\nand widens on a miss), pick (only these) or all. Unset keeps the\nthread's (a new thread routes); a sent auto starts routing afresh. A\nversion without subgraphs reads everything whatever is sent, and refuses\npick. Pick names subgraphs of the asked load's version; it is\nFAILED_PRECONDITION where choosing subgraphs is off\n(FoundryOntology.subgraph_scopes), and INVALID_ARGUMENT from one who\nreads part of the load through grants, as is a scope with no mode."
         }
       },
-      "description": "AskFoundryQuestionRequest queues a question of a ready or partial load\n(FAILED_PRECONDITION otherwise, or when the workspace has spent this\nmonth's questions budget; RESOURCE_EXHAUSTED past its questions an hour).\nThe same client_token returns the question it queued."
+      "description": "AskFoundryQuestionRequest queues a question of a ready or partial load\n(FAILED_PRECONDITION otherwise, or when the workspace has spent this\nmonth's questions budget; RESOURCE_EXHAUSTED past its questions an hour:\nwhere it has those limits, FoundryQuestionBudget).\nThe same client_token returns the question it queued."
     },
     "FoundryServiceAssessFoundryWorkflowRunBody": {
       "type": "object",
@@ -9403,6 +9698,20 @@
     "FoundryServiceCancelOntologyGenerationBody": {
       "type": "object",
       "description": "CancelOntologyGenerationRequest ends a generation that is queued, running\nor waiting for answers, storing no draft, so the ontology may generate\nagain; a running one's turn stops at the worker's next lease renewal. One\nthat ended is FAILED_PRECONDITION. It needs what GenerateOntology needs."
+    },
+    "FoundryServiceCloseFoundryGmailDraftBody": {
+      "type": "object",
+      "properties": {
+        "revision": {
+          "type": "integer",
+          "format": "int32",
+          "description": "The revision the page shows, with email."
+        },
+        "email": {
+          "$ref": "#/definitions/v1FoundryGmailEmail",
+          "description": "The email as the page shows it, which the draft keeps; without it, the\ndraft keeps what it says."
+        }
+      }
     },
     "FoundryServiceCompleteFoundryDocumentUploadBody": {
       "type": "object",
@@ -9752,6 +10061,20 @@
           "type": "string",
           "format": "int64",
           "description": "As CreateConnectorRequest's, for the connector the finish makes, which\nthe person chose before leaving for the provider: -1 is manual only\n(nothing syncs until a sync is asked for), 0 or unset the plan's\ninterval and a positive value that often, either first syncing at the\nscheduler's next tick. Checked before the code is spent; a sign-in that\nsigns a connector in again keeps its schedule: INVALID_ARGUMENT."
+        }
+      }
+    },
+    "FoundryServiceFinishFoundryGmailBody": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string"
+        },
+        "error": {
+          "type": "string"
+        },
+        "state": {
+          "type": "string"
         }
       }
     },
@@ -10112,7 +10435,7 @@
         },
         "answers": {
           "$ref": "#/definitions/v1FoundryAgentAnswers",
-          "description": "Answers to the questions answers.turn_id asked, which must be the\nthread's newest turn, done, having asked (FAILED_PRECONDITION, reason\nFOUNDRY_AGENT_QUESTIONS_CLOSED, once anything followed it, its answers\namong them). Checked against its questions as AgentQuestionAnswer\nsays, every blocking one answered (INVALID_ARGUMENT otherwise).\nAnswers to a relayed generation's questions are sent to it first, as\nthe caller (answer_generation_questions, use_defaults when any is left\nout), while it still waits on that round: else FAILED_PRECONDITION,\nreason FOUNDRY_AGENT_QUESTIONS_CLOSED. A refusal of the send (the\ncaller may not answer it) is FAILED_PRECONDITION and queues nothing; a\nrefusal of the turn after it says the answers reached the draft."
+          "description": "Answers to the questions answers.turn_id asked, which must be the\nthread's newest turn, done, having asked (FAILED_PRECONDITION, reason\nFOUNDRY_AGENT_QUESTIONS_CLOSED, once anything followed it, its answers\namong them). Checked against its questions as AgentQuestionAnswer\nsays, every blocking one answered (INVALID_ARGUMENT otherwise).\nAnswers to a relayed generation's questions are sent to it first, as\nthe caller (answer_generation_questions, use_defaults when any is left\nout), while it still waits on that round: else FAILED_PRECONDITION,\nreason FOUNDRY_AGENT_QUESTIONS_CLOSED. A refusal of the send (the\ncaller may not answer it) is FAILED_PRECONDITION and queues nothing; a\nrefusal of the turn after it says the answers reached the draft.\nAnswers to Google's own questions (FoundryAgentGmailApproval) are taken\nfrom their person on Foundry's site alone, every one answered with one\nof its choices' values and no text."
         },
         "pageContext": {
           "$ref": "#/definitions/v1FoundryAgentPageContext"
@@ -10143,9 +10466,35 @@
         "effort": {
           "$ref": "#/definitions/v1FoundryAgentEffort",
           "description": "The effort, one the model offers (FoundryAgentModel.efforts);\nINVALID_ARGUMENT otherwise. UNSPECIFIED is the model's default."
+        },
+        "gmailDrafts": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/v1FoundryGmailDraftEdit"
+          },
+          "description": "The thread's open emails as the caller left them on the page, which are\nkept with the message, so Founder sees and changes those. With text and\nthread_id only, from their person on Foundry's site, at most 3, each draft\nonce. The message then can't wait for a live turn: it is refused\n(FOUNDRY_AGENT_THREAD_BUSY). FAILED_PRECONDITION\nFOUNDRY_GMAIL_DRAFT_CHANGED for another revision than a draft's now, and\nnothing is queued. One Google asks about is open again when its email\nchanged; one that is being sent, or over, keeps what it says."
         }
       },
       "description": "SendFoundryAgentMessageRequest queues a person's message in their thread,\nor in a new one when thread_id is empty, or their answers to the\nquestions their thread's newest turn asked them. The same client_token\nreturns the turn it queued. A message on Foundry's site (surface\nUNSPECIFIED) sent while the thread has a live turn, an action running or\nmessages waiting is held: it waits, editable (EditFoundryAgentTurn) and\ncancellable, and the oldest held turn is queued once the thread is free;\nat most 5 wait in a thread (FAILED_PRECONDITION, reason\nFOUNDRY_AGENT_QUEUE_FULL). Answers, and a Slack message, sent to such a\nthread are FAILED_PRECONDITION (reason FOUNDRY_AGENT_THREAD_BUSY). The\nuser's hourly messages and answers are RESOURCE_EXHAUSTED; the month's\nbudget FAILED_PRECONDITION, held messages included."
+    },
+    "FoundryServiceSendFoundryGmailDraftBody": {
+      "type": "object",
+      "properties": {
+        "revision": {
+          "type": "integer",
+          "format": "int32",
+          "description": "The revision the page shows."
+        },
+        "email": {
+          "$ref": "#/definitions/v1FoundryGmailEmail",
+          "description": "The whole email, exactly as the page shows it: what is sent. A reply's\nsubject is the draft's. When cleaning it would change a character,\nnothing is sent or kept: refusal is CLEANED and the draft's email the\ncleaned one."
+        },
+        "answer": {
+          "$ref": "#/definitions/v1FoundryGmailDraftAnswer",
+          "description": "An answer to Google's question."
+        }
+      }
     },
     "FoundryServiceSetCurrentFoundryLoadBody": {
       "type": "object",
@@ -10307,6 +10656,15 @@
     },
     "FoundryServiceStartFoundryDeepReadBody": {
       "type": "object"
+    },
+    "FoundryServiceStartFoundryGmailBody": {
+      "type": "object",
+      "properties": {
+        "send": {
+          "type": "boolean",
+          "description": "Ask Google to let Foundry manage drafts and send email as them too."
+        }
+      }
     },
     "FoundryServiceStartFoundryRelayLinkBody": {
       "type": "object"
@@ -10789,12 +11147,12 @@
           "items": {
             "type": "string"
           },
-          "description": "Optional tables to read, none by default: transaction_breakdowns\n(each transaction's fees and charges, a row each), the FBA report\nstreams fba_fee_estimates, fba_inventory_ledger (daily by the country\nthe stock is in), storage_fees, long_term_storage_fees,\nstorage_overage_fees, reimbursements, removal_orders,\nremoval_shipments, stranded_inventory and replacements (North America\nand India), and the Selling Partner Insights streams seller_feedback\nand seller_performance. Each report stream adds reports to every full\nread, at Amazon's pace of about one a minute."
+          "description": "Optional tables to read, none by default: transaction_breakdowns\n(each transaction's fees and charges, a row each), the FBA report\nstreams fba_fee_estimates, fba_inventory_ledger (daily by the country\nthe stock is in), storage_fees, long_term_storage_fees,\nstorage_overage_fees, reimbursements, removal_orders,\nremoval_shipments, stranded_inventory and replacements (North America\nand India), the Selling Partner Insights streams seller_feedback and\nseller_performance, and vat_transactions (each movement's tax country,\nVAT rate and invoice number, without the buyer's details), which takes\nthe restricted Tax Invoicing role and holds every store Amazon reports\nVAT for (Europe, the UK, Saudi Arabia and the UAE), whichever of them\nmarketplace_ids names. Each report stream adds reports to every full\nread, at Amazon's pace of about one a minute."
         },
         "reportMonths": {
           "type": "integer",
           "format": "int32",
-          "description": "Months a dated report stream's full read asks for, 1 to 18 (0 is 3),\nthis month counted: the months before them are kept as read, never\nasked for again."
+          "description": "Months a dated report stream's full read asks for, 1 to 18 (0 is 3),\nthis month counted: the months before them are kept as read, never\nasked for again. vat_transactions always reads at least 2."
         }
       },
       "description": "AmazonSellerConnectorConfig reads an Amazon seller account through the\nSelling Partner API as the seller's own private app: order lines from\nAmazon's order reports (no buyer details), finances (transactions,\npayouts, the last 90 days of settlement reports), FBA inventory, listings\nand catalog items, returns, and daily sales and traffic, as far as the\napp's roles allow. An update that changes the client secret or the\nrefresh token enters both; both blank keep the stored ones."
@@ -11416,11 +11774,12 @@
           "type": "string"
         },
         "requiresPro": {
-          "type": "boolean"
+          "type": "boolean",
+          "description": "No longer set: no kind needs a plan."
         },
         "available": {
           "type": "boolean",
-          "description": "False when the workspace's plan does not include the kind."
+          "description": "Always true: only the kinds the deployment offers are listed, the same on\nevery plan. Sites from before that read it."
         },
         "s3": {
           "$ref": "#/definitions/v1S3ConnectorSetup"
@@ -11433,7 +11792,7 @@
         },
         "planCode": {
           "type": "string",
-          "description": "The lowest catalog plan that includes the kind."
+          "description": "No longer set: every plan has the kind."
         },
         "signIn": {
           "type": "boolean",
@@ -12213,11 +12572,15 @@
             "type": "object",
             "$ref": "#/definitions/v1EventSourceField"
           },
-          "description": "Output only: the top-level fields its pieces have carried, by name, each\nwith the JSON type it holds. Ignored on create and update."
+          "description": "The source's top-level fields, by name, each with the JSON type it\nholds: those declared here and those its pieces have carried. On create,\nthey say what its pieces will carry: a piece that holds one as another\ntype is refused, one may leave a field out, and one may add fields. None\nlearns every field from what is sent. On update, they replace the\ndeclared fields of a source nothing was ever sent to (none leaves them\nunchanged); after its first send any but those it has are refused with\nFAILED_PRECONDITION. A type of null is decided by the first value."
         },
         "textField": {
           "type": "string",
           "description": "The top-level field holding each piece's text: the body of the piece's\ndocument in the source's own set, which entity extraction reads. It\nnames a field the pieces have carried as a string (or only as null), or\none they have not carried yet, and locks it as a string: later pieces\nmust comply. Absent on update leaves it unchanged; \"\" clears it, and the\nsource then has no documents and no extraction. Changing it re-renders\nthe newest pieces in one full sync."
+        },
+        "idField": {
+          "type": "string",
+          "description": "The field of its maker's records whose value is each piece's id, for the\ncode its page writes: \"id\" when they carry it under that name, beside\nthe data. Foundry reads the id from the piece, never by this name.\nAbsent on update leaves it unchanged; \"\" clears it."
         }
       },
       "description": "EventsConnectorConfig is an event source: pieces of data, JSON objects\nwith an id, that people and their agents send to Foundry. It has no\ncredential."
@@ -12288,6 +12651,41 @@
         }
       },
       "description": "FoundryAI is a workspace's AI setting."
+    },
+    "v1FoundryAIAllowance": {
+      "type": "object",
+      "properties": {
+        "usedPermille": {
+          "type": "integer",
+          "format": "int32",
+          "description": "0 to 1000, and 1000 only once it is used up."
+        },
+        "resetsAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "When it starts over; unset when nothing says it will, as in a trial."
+        },
+        "period": {
+          "$ref": "#/definitions/v1FoundryAIPeriod"
+        },
+        "usedUp": {
+          "type": "boolean",
+          "description": "New work on Helix's key is refused (FOUNDRY_AI_ALLOWANCE_USED)."
+        },
+        "shares": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/v1FoundryAIShare"
+          },
+          "description": "What used it, largest first, adding up to used_permille: a kind of work\nthat spent anything, were it under a thousandth. None when nothing was\nspent."
+        },
+        "ownKey": {
+          "type": "boolean",
+          "description": "New work runs on a key of the workspace's own, which isn't counted or\nrefused."
+        }
+      },
+      "description": "FoundryAIAllowance is how much of the AI a workspace's plan includes is\nused, as a share of it: an amount is never said. What running work still\nholds isn't counted until it is spent."
     },
     "v1FoundryAIAnthropic": {
       "type": "object",
@@ -12566,6 +12964,17 @@
       "type": "object",
       "description": "api.openai.com."
     },
+    "v1FoundryAIPeriod": {
+      "type": "string",
+      "enum": [
+        "FOUNDRY_AI_PERIOD_UNSPECIFIED",
+        "FOUNDRY_AI_PERIOD_TRIAL",
+        "FOUNDRY_AI_PERIOD_BILLING",
+        "FOUNDRY_AI_PERIOD_MONTH"
+      ],
+      "default": "FOUNDRY_AI_PERIOD_UNSPECIFIED",
+      "description": "FoundryAIPeriod is what an allowance lasts.\n\n - FOUNDRY_AI_PERIOD_UNSPECIFIED: Never sent.\n - FOUNDRY_AI_PERIOD_TRIAL: The workspace's trial, once for all of it.\n - FOUNDRY_AI_PERIOD_BILLING: The billing period of the plan it pays for.\n - FOUNDRY_AI_PERIOD_MONTH: A calendar month, UTC."
+    },
     "v1FoundryAIProbeState": {
       "type": "string",
       "enum": [
@@ -12629,6 +13038,34 @@
           "$ref": "#/definitions/v1FoundryAI"
         }
       }
+    },
+    "v1FoundryAIShare": {
+      "type": "object",
+      "properties": {
+        "work": {
+          "$ref": "#/definitions/v1FoundryAIWork"
+        },
+        "usedPermille": {
+          "type": "integer",
+          "format": "int32",
+          "description": "Of the whole allowance, as FoundryAIAllowance.used_permille is."
+        }
+      },
+      "description": "FoundryAIShare is the part of the allowance one kind of work used."
+    },
+    "v1FoundryAIWork": {
+      "type": "string",
+      "enum": [
+        "FOUNDRY_AI_WORK_UNSPECIFIED",
+        "FOUNDRY_AI_WORK_QUESTIONS",
+        "FOUNDRY_AI_WORK_FOUNDER",
+        "FOUNDRY_AI_WORK_AGENTS",
+        "FOUNDRY_AI_WORK_LOADS",
+        "FOUNDRY_AI_WORK_DRAFTS",
+        "FOUNDRY_AI_WORK_CHECKS"
+      ],
+      "default": "FOUNDRY_AI_WORK_UNSPECIFIED",
+      "description": "FoundryAIWork is a kind of AI work as a person knows it.\n\n - FOUNDRY_AI_WORK_QUESTIONS: Questions people, their own agents and Founder ask.\n - FOUNDRY_AI_WORK_FOUNDER: Founder's replies, chat titles and suggestions, and company research.\n - FOUNDRY_AI_WORK_AGENTS: The steps of Foundry agents, and the questions they ask.\n - FOUNDRY_AI_WORK_LOADS: Documents read into ontologies, and scanned PDFs.\n - FOUNDRY_AI_WORK_DRAFTS: Ontology drafts, subgraph plans, and their titles and advice.\n - FOUNDRY_AI_WORK_CHECKS: Use case runs' assessments, and review suggestions."
     },
     "v1FoundryAccessChange": {
       "type": "object",
@@ -12841,7 +13278,7 @@
           }
         }
       },
-      "description": "FoundryAgentAnswers are the person's answers to the questions turn_id\nasked: one per question at most, as AgentQuestionAnswer says; a question\nleft out (only one that isn't blocking) is left to the Assistant."
+      "description": "FoundryAgentAnswers are the person's answers to the questions turn_id\nasked: one per question at most, as AgentQuestionAnswer says; a question\nleft out (only one that isn't blocking) is left to the Assistant. Google's\n(FoundryAgentGmailApproval) are all answered, on Foundry's site alone, and\nwhat the person chose is kept only until the turn sends it: a turn read back\nhas no answers to them, so a client gives other choices a client token of\ntheir own."
     },
     "v1FoundryAgentAsked": {
       "type": "object",
@@ -12855,9 +13292,12 @@
         },
         "generation": {
           "$ref": "#/definitions/v1FoundryAgentAskedGeneration"
+        },
+        "gmail": {
+          "$ref": "#/definitions/v1FoundryAgentGmailApproval"
         }
       },
-      "description": "FoundryAgentAsked is what a turn asked its person: 1 to 4 questions of the\nAssistant's own (ids q1, q2, ...), or a generation's waiting round,\nrelayed as its agent wrote it, under its own question ids (generation\nset). Each question is the agent's words, plain text."
+      "description": "FoundryAgentAsked is what a turn asked its person: 1 to 4 questions of the\nAssistant's own (ids q1, q2, ...), or a generation's waiting round,\nrelayed as its agent wrote it, under its own question ids (generation\nset). Each question is the agent's words, plain text. Or Google asked them\nitself, before it lets a message of theirs be read (gmail set, and no\nquestions)."
     },
     "v1FoundryAgentAskedGeneration": {
       "type": "object",
@@ -12902,6 +13342,60 @@
         }
       },
       "description": "FoundryAgentEvent is one event a turn shows, as JSON: started, text,\ntext_delta, tool_call, tool_result, action_card, action_result,\nquestions, answers, automation_report and finished."
+    },
+    "v1FoundryAgentGmailApproval": {
+      "type": "object",
+      "properties": {
+        "asks": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/v1FoundryAgentGmailAsk"
+          }
+        }
+      },
+      "description": "FoundryAgentGmailApproval is what Google asks a person before it lets\nFounder read some of their Gmail. Its asks are filled only by\nGetFoundryAgentThread, for the thread's person, while they can be answered\n(a day at most, until the thread goes on): a turn's event, and every other\nroute, has none. None from GetFoundryAgentThread: the questions are closed."
+    },
+    "v1FoundryAgentGmailAsk": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "The call's id, its tool_use_id in the turn's events."
+        },
+        "tool": {
+          "type": "string",
+          "description": "Google's name for what Founder calls: search_threads or get_thread."
+        },
+        "message": {
+          "type": "string",
+          "description": "Markdown."
+        },
+        "title": {
+          "type": "string"
+        },
+        "choices": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/v1FoundryAgentGmailChoice"
+          },
+          "description": "Google's, in its order; the one that refuses is DENY_ONCE."
+        }
+      },
+      "description": "FoundryAgentGmailAsk is one of Google's questions, about one call of the\nturn. message and title are Google's words, holding what someone wrote in\nan email: untrusted. SendFoundryAgentMessage answers all of a turn's at\nonce, each with id as question_id and one choice's value as its one option."
+    },
+    "v1FoundryAgentGmailChoice": {
+      "type": "object",
+      "properties": {
+        "value": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        }
+      },
+      "description": "FoundryAgentGmailChoice is one answer Google takes: its value, and Google's\nwords for it."
     },
     "v1FoundryAgentHost": {
       "type": "object",
@@ -13171,6 +13665,11 @@
           "type": "string",
           "format": "date-time",
           "description": "When settle_mark was set; unset without one."
+        },
+        "deletesAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "When Foundry deletes it: set only on a thread that read its person's\nGmail, 30 days after it first did. Such a thread reads nothing but their\nmail from then on."
         }
       },
       "description": "FoundryAgentThread is a conversation with the Assistant, private to its user."
@@ -13293,7 +13792,7 @@
         },
         "asked": {
           "$ref": "#/definitions/v1FoundryAgentAsked",
-          "description": "What the turn asked its person (helix_foundry_ask_person), which it\nended waiting on (its finished event's reason asked); unset when it asked\nnothing. The person answers it (SendFoundryAgentMessage with answers)\nwhile it is the thread's newest turn and done."
+          "description": "What the turn asked its person (helix_foundry_ask_person), which it\nended waiting on (its finished event's reason asked); unset when it asked\nnothing. The person answers it (SendFoundryAgentMessage with answers)\nwhile it is the thread's newest turn and done. Set too when Google asked\nthem (asked.gmail)."
         },
         "answers": {
           "$ref": "#/definitions/v1FoundryAgentAnswers",
@@ -13537,7 +14036,11 @@
         "FOUNDRY_AUDIT_ACTION_ONTOLOGY_PLAN_RUN",
         "FOUNDRY_AUDIT_ACTION_ONTOLOGY_SUBGRAPH_VERIFIED",
         "FOUNDRY_AUDIT_ACTION_LOAD_RELOADED",
-        "FOUNDRY_AUDIT_ACTION_LOAD_RETRIED"
+        "FOUNDRY_AUDIT_ACTION_LOAD_RETRIED",
+        "FOUNDRY_AUDIT_ACTION_GMAIL_CONNECT_STARTED",
+        "FOUNDRY_AUDIT_ACTION_GMAIL_CONNECTED",
+        "FOUNDRY_AUDIT_ACTION_GMAIL_DISCONNECTED",
+        "FOUNDRY_AUDIT_ACTION_GMAIL_SEND_PRESSED"
       ],
       "default": "FOUNDRY_AUDIT_ACTION_UNSPECIFIED",
       "description": "FoundryAuditAction is what an audit event records: one value per kind of\nchange, named by its stored key (FOUNDRY_AUDIT_ACTION_ and the key in\ncapitals). Values are only ever added, never renumbered or renamed: a\nstored key outlives the release that wrote it. A key this release doesn't\nknow reads as UNSPECIFIED."
@@ -13596,7 +14099,8 @@
         "FOUNDRY_AUDIT_AREA_ACCESS",
         "FOUNDRY_AUDIT_AREA_SLACK",
         "FOUNDRY_AUDIT_AREA_SETTINGS",
-        "FOUNDRY_AUDIT_AREA_AUDIT"
+        "FOUNDRY_AUDIT_AREA_AUDIT",
+        "FOUNDRY_AUDIT_AREA_GMAIL"
       ],
       "default": "FOUNDRY_AUDIT_AREA_UNSPECIFIED",
       "description": "FoundryAuditArea is the part of Foundry an action belongs to; each action\nhas exactly one."
@@ -13713,7 +14217,8 @@
         "FOUNDRY_AUDIT_RESOURCE_TYPE_SLACK_LINK",
         "FOUNDRY_AUDIT_RESOURCE_TYPE_RELAY",
         "FOUNDRY_AUDIT_RESOURCE_TYPE_RELAY_LINK",
-        "FOUNDRY_AUDIT_RESOURCE_TYPE_ONTOLOGY_PLAN"
+        "FOUNDRY_AUDIT_RESOURCE_TYPE_ONTOLOGY_PLAN",
+        "FOUNDRY_AUDIT_RESOURCE_TYPE_GMAIL_ACCOUNT"
       ],
       "default": "FOUNDRY_AUDIT_RESOURCE_TYPE_UNSPECIFIED",
       "description": "FoundryAuditResourceType is the kind of thing an event changed. A\nworkspace-wide setting's resource is the workspace."
@@ -13940,7 +14445,7 @@
         },
         "error": {
           "type": "string",
-          "description": "Why it failed, was cancelled or skipped, or why its last attempt failed\nwhile it is queued to try again (unset while an attempt claimed from the\nqueue runs, and while it then waits on a step). Only its automation's\nowner, and owners and admins, see it; another member, how far it went\nand what it cost."
+          "description": "Why it failed, was cancelled or skipped, or, while it is queued, why its\nlast attempt failed or why the step it is at can't run yet (the\nworkspace's AI is used up, or its model is away), unset while an attempt\nclaimed from the queue runs. Only its automation's owner, and owners and\nadmins, see it; another member, how far it went and what it cost, and\nthat it waits for the workspace's AI."
         },
         "triggerEventJson": {
           "type": "string",
@@ -14247,7 +14752,8 @@
           "type": "array",
           "items": {
             "type": "string"
-          }
+          },
+          "description": "No longer set: every plan has the sources ListConnectorKinds lists."
         },
         "sync": {
           "$ref": "#/definitions/v1FoundrySyncRules"
@@ -14557,7 +15063,7 @@
         "monthLeftUsdMicros": {
           "type": "string",
           "format": "int64",
-          "description": "What the month's deep read budget has left, after what live deep reads\nhold back."
+          "description": "What the month's deep read budget has left, after what live deep reads\nhold back: 0 once nothing is, and where unmetered or with no model."
         },
         "model": {
           "type": "string",
@@ -14566,9 +15072,13 @@
         "existing": {
           "$ref": "#/definitions/v1FoundryFileReadState",
           "description": "The deep read already there: READING, READY or FAILED (asking again\nafter a failure reads it again)."
+        },
+        "unmetered": {
+          "type": "boolean",
+          "description": "No month's budget binds deep reads, as on a self-hosted install unless\nits owner sets one. Unset is metered."
         }
       },
-      "description": "FoundryDeepReadQuote is whether a PDF can be read with AI, and what it\nwould cost: its pages at the extraction model's prices. A quote is an\nestimate: a page's text is what it costs, and its worst case, every page\nwriting max_page_output_tokens, is what the month's budget holds back."
+      "description": "FoundryDeepReadQuote is whether a PDF can be read with AI, and what it\nwould cost: its pages at the extraction model's prices. A quote is an\nestimate: a page's text is what it costs, and its worst case, every page\nwriting max_page_output_tokens, is what a month's budget holds back."
     },
     "v1FoundryDeepReadUnavailable": {
       "type": "string",
@@ -14581,7 +15091,7 @@
         "FOUNDRY_DEEP_READ_UNAVAILABLE_BUDGET"
       ],
       "default": "FOUNDRY_DEEP_READ_UNAVAILABLE_UNSPECIFIED",
-      "description": "FoundryDeepReadUnavailable is why a PDF can't be read with AI now.\n\n - FOUNDRY_DEEP_READ_UNAVAILABLE_DISABLED: Deep reads are off here (foundry.documents.deep_read.enabled).\n - FOUNDRY_DEEP_READ_UNAVAILABLE_NOT_SCANNED: Its standard read found text, hasn't ended, or failed for another\nreason than a scan: only a scan is read with AI.\n - FOUNDRY_DEEP_READ_UNAVAILABLE_NO_MODEL: No model reads the workspace's documents (no AI provider, or a setting\nthat can't run now): `detail` says why.\n - FOUNDRY_DEEP_READ_UNAVAILABLE_PROVIDER: The workspace's provider has no way to send pictures here: an\nOpenAI-compatible server, Cohere or Ollama.\n - FOUNDRY_DEEP_READ_UNAVAILABLE_BUDGET: The month's deep read budget left is less than its worst case."
+      "description": "FoundryDeepReadUnavailable is why a PDF can't be read with AI now.\n\n - FOUNDRY_DEEP_READ_UNAVAILABLE_DISABLED: Deep reads are off here (foundry.documents.deep_read.enabled).\n - FOUNDRY_DEEP_READ_UNAVAILABLE_NOT_SCANNED: Its standard read found text, hasn't ended, or failed for another\nreason than a scan: only a scan is read with AI.\n - FOUNDRY_DEEP_READ_UNAVAILABLE_NO_MODEL: No model reads the workspace's documents (no AI provider, or a setting\nthat can't run now): `detail` says why.\n - FOUNDRY_DEEP_READ_UNAVAILABLE_PROVIDER: The workspace's provider has no way to send pictures here: an\nOpenAI-compatible server, Cohere or Ollama.\n - FOUNDRY_DEEP_READ_UNAVAILABLE_BUDGET: The month's deep read budget has less left than its worst case; never\nwhere there is no such budget."
     },
     "v1FoundryDocument": {
       "type": "object",
@@ -15247,7 +15757,7 @@
       "properties": {
         "code": {
           "type": "string",
-          "description": "too_large (past a reading limit: a PDF of more than 150 pages, or whose\ntext is past 1 MiB) or unsupported (not what its type says; a PDF that\nis damaged, encrypted, or scanned with no text, whose message is\n\"Scanned PDF: no text to read\")."
+          "description": "too_large (past a reading limit: a PDF of more pages than are read here,\nfoundry.documents.worker.max_pages, 150 hosted, or whose text is past\n1 MiB) or unsupported (not what its type says; a PDF that\nis damaged, encrypted, or scanned with no text, whose message is\n\"Scanned PDF: no text to read\")."
         },
         "message": {
           "type": "string",
@@ -15287,6 +15797,354 @@
           "type": "string"
         }
       }
+    },
+    "v1FoundryGmail": {
+      "type": "object",
+      "properties": {
+        "availability": {
+          "$ref": "#/definitions/v1FoundryGmailAvailability"
+        },
+        "state": {
+          "$ref": "#/definitions/v1FoundryGmailState"
+        },
+        "address": {
+          "type": "string",
+          "description": "The address Founder reads; empty when not connected. Answered to the\nperson themselves alone."
+        },
+        "connectedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "When they last signed in; unset when not connected."
+        },
+        "sends": {
+          "type": "boolean",
+          "description": "Google lets Foundry manage drafts and send email as them, which it does\nonly when they press Send."
+        },
+        "sendOffered": {
+          "type": "boolean",
+          "description": "Founder drafts emails in this workspace, and its people may send them."
+        }
+      },
+      "description": "FoundryGmail is a person's own Gmail sign-in, which Founder reads their mail\nwith as them, live, in their own threads, keeping none of it."
+    },
+    "v1FoundryGmailAvailability": {
+      "type": "string",
+      "enum": [
+        "FOUNDRY_GMAIL_AVAILABILITY_UNSPECIFIED",
+        "FOUNDRY_GMAIL_AVAILABILITY_OFFERED",
+        "FOUNDRY_GMAIL_AVAILABILITY_OFF",
+        "FOUNDRY_GMAIL_AVAILABILITY_OWN_AI_PROVIDER"
+      ],
+      "default": "FOUNDRY_GMAIL_AVAILABILITY_UNSPECIFIED",
+      "description": "FoundryGmailAvailability is whether a member may sign in now, and Founder\nread as them.\n\n - FOUNDRY_GMAIL_AVAILABILITY_OFF: foundry.gmail doesn't list the workspace, Founder is off, or this is a\nstandalone install.\n - FOUNDRY_GMAIL_AVAILABILITY_OWN_AI_PROVIDER: The workspace runs Founder on its own AI provider, which mail is never\nsent to: whoever runs it could read what it is sent."
+    },
+    "v1FoundryGmailDraft": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "threadId": {
+          "type": "string",
+          "description": "Founder's thread it was drafted in, and the turn that last drafted it,\nwhich shows its card."
+        },
+        "turnId": {
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/definitions/v1FoundryGmailDraftStatus"
+        },
+        "revision": {
+          "type": "integer",
+          "format": "int32",
+          "description": "Up by one at every change of the email, and at a refusal they must read\nbefore they send again (BELOW, GONE)."
+        },
+        "email": {
+          "$ref": "#/definitions/v1FoundryGmailEmail",
+          "description": "Without a body once sent."
+        },
+        "reply": {
+          "type": "boolean",
+          "description": "It answers a message, whose thread gives its subject."
+        },
+        "below": {
+          "type": "string",
+          "description": "Text Gmail puts under the body, which goes too: the email it answers,\nsay. Shown with the email, it can't be changed."
+        },
+        "why": {
+          "type": "string",
+          "description": "Founder's word on it."
+        },
+        "before": {
+          "$ref": "#/definitions/v1FoundryGmailEmail",
+          "description": "The person's last version, while Founder has changed it since."
+        },
+        "people": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/v1FoundryGmailPerson"
+          },
+          "description": "Who is in the thread a reply answers, the person too. Only while OPEN or\nASKING, as the lines."
+        },
+        "lines": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/v1FoundryGmailDraftLine"
+          },
+          "description": "What Foundry points out before the person sends it, first to last."
+        },
+        "question": {
+          "$ref": "#/definitions/v1FoundryGmailDraftQuestion",
+          "description": "What Google asks first; set exactly while ASKING."
+        },
+        "refusal": {
+          "$ref": "#/definitions/v1FoundryGmailDraftRefusal",
+          "description": "Why the last Send sent nothing."
+        },
+        "copies": {
+          "type": "boolean",
+          "description": "An earlier draft of it stayed, or may have, in their Gmail, where Foundry\ncan't delete it."
+        },
+        "address": {
+          "type": "string",
+          "description": "The address it is sent from."
+        },
+        "sending": {
+          "$ref": "#/definitions/v1FoundryGmailSending",
+          "description": "Whether Google lets Foundry send it now."
+        },
+        "draftsUrl": {
+          "type": "string",
+          "description": "Their Gmail's drafts and sent mail, and, once sent, the thread it is in\nwhen Google said; empty when there is none to link."
+        },
+        "sentUrl": {
+          "type": "string"
+        },
+        "threadUrl": {
+          "type": "string"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "When what it says last changed; while SENDING, when that Send started."
+        }
+      },
+      "description": "FoundryGmailDraft is an email Founder drafted for a person, whom alone it is\nanswered to. Every text of it is untrusted: Founder's, or from an email."
+    },
+    "v1FoundryGmailDraftAnswer": {
+      "type": "object",
+      "properties": {
+        "questionId": {
+          "type": "string"
+        },
+        "value": {
+          "type": "string",
+          "description": "One of its choices' values."
+        }
+      },
+      "description": "FoundryGmailDraftAnswer is the person's answer to FoundryGmailDraft.question."
+    },
+    "v1FoundryGmailDraftEdit": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "revision": {
+          "type": "integer",
+          "format": "int32"
+        },
+        "email": {
+          "$ref": "#/definitions/v1FoundryGmailEmail"
+        },
+        "steer": {
+          "type": "boolean",
+          "description": "The message is about this draft."
+        }
+      },
+      "description": "FoundryGmailDraftEdit is an open draft as its person left it on the page."
+    },
+    "v1FoundryGmailDraftLine": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "$ref": "#/definitions/v1FoundryGmailDraftLineKind"
+        },
+        "text": {
+          "type": "string"
+        },
+        "warning": {
+          "type": "boolean",
+          "description": "Else it is a quiet note."
+        },
+        "address": {
+          "type": "string",
+          "description": "The address or the link's host it is about; empty for the email itself."
+        },
+        "host": {
+          "type": "string"
+        }
+      },
+      "description": "FoundryGmailDraftLine is one thing about a draft its person should check, in\nFoundry's words. The page shows one with an address while that is in To or\nCc, case aside, and one with a host while the body still links to it."
+    },
+    "v1FoundryGmailDraftLineKind": {
+      "type": "string",
+      "enum": [
+        "FOUNDRY_GMAIL_DRAFT_LINE_KIND_UNSPECIFIED",
+        "FOUNDRY_GMAIL_DRAFT_LINE_KIND_SAME_NAME",
+        "FOUNDRY_GMAIL_DRAFT_LINE_KIND_OUTSIDER",
+        "FOUNDRY_GMAIL_DRAFT_LINE_KIND_FOUND",
+        "FOUNDRY_GMAIL_DRAFT_LINE_KIND_NEW_IN_THREAD",
+        "FOUNDRY_GMAIL_DRAFT_LINE_KIND_FIRST_TIME",
+        "FOUNDRY_GMAIL_DRAFT_LINE_KIND_OTHER_READS",
+        "FOUNDRY_GMAIL_DRAFT_LINE_KIND_LINK",
+        "FOUNDRY_GMAIL_DRAFT_LINE_KIND_MAYBE_SENT"
+      ],
+      "default": "FOUNDRY_GMAIL_DRAFT_LINE_KIND_UNSPECIFIED",
+      "description": "FoundryGmailDraftLineKind is what a line points out.\n\n - FOUNDRY_GMAIL_DRAFT_LINE_KIND_SAME_NAME: Another address in the thread has the same name.\n - FOUNDRY_GMAIL_DRAFT_LINE_KIND_OUTSIDER: It isn't in the thread.\n - FOUNDRY_GMAIL_DRAFT_LINE_KIND_FOUND: A new email's address that Founder found.\n - FOUNDRY_GMAIL_DRAFT_LINE_KIND_NEW_IN_THREAD: The person wrote in the thread before, never to it.\n - FOUNDRY_GMAIL_DRAFT_LINE_KIND_FIRST_TIME: The person never wrote in the thread.\n - FOUNDRY_GMAIL_DRAFT_LINE_KIND_OTHER_READS: Founder read other email, or the workspace, in this chat.\n - FOUNDRY_GMAIL_DRAFT_LINE_KIND_LINK: A link Founder added.\n - FOUNDRY_GMAIL_DRAFT_LINE_KIND_MAYBE_SENT: Whether another draft of this chat, or an earlier version of this one,\nwas sent isn't known. With a refusal of GONE, which says so too."
+    },
+    "v1FoundryGmailDraftQuestion": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "tool": {
+          "type": "string",
+          "description": "Google's name for what it asks about: create_draft or send_message."
+        },
+        "message": {
+          "type": "string",
+          "description": "Markdown."
+        },
+        "title": {
+          "type": "string"
+        },
+        "choices": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/v1FoundryAgentGmailChoice"
+          },
+          "description": "Google's, in its order; the one that refuses is DENY_ONCE."
+        }
+      },
+      "description": "FoundryGmailDraftQuestion is what Google asks before it lets Foundry go on\nwith a Send. message and title are Google's words, holding what the email\nsays: untrusted."
+    },
+    "v1FoundryGmailDraftRefusal": {
+      "type": "string",
+      "enum": [
+        "FOUNDRY_GMAIL_DRAFT_REFUSAL_UNSPECIFIED",
+        "FOUNDRY_GMAIL_DRAFT_REFUSAL_DENIED",
+        "FOUNDRY_GMAIL_DRAFT_REFUSAL_BLOCKED",
+        "FOUNDRY_GMAIL_DRAFT_REFUSAL_LIMIT",
+        "FOUNDRY_GMAIL_DRAFT_REFUSAL_REFUSED",
+        "FOUNDRY_GMAIL_DRAFT_REFUSAL_AWAY",
+        "FOUNDRY_GMAIL_DRAFT_REFUSAL_BELOW",
+        "FOUNDRY_GMAIL_DRAFT_REFUSAL_LARGE",
+        "FOUNDRY_GMAIL_DRAFT_REFUSAL_DIFFERS",
+        "FOUNDRY_GMAIL_DRAFT_REFUSAL_SENDER",
+        "FOUNDRY_GMAIL_DRAFT_REFUSAL_GONE",
+        "FOUNDRY_GMAIL_DRAFT_REFUSAL_SIGNED_OUT",
+        "FOUNDRY_GMAIL_DRAFT_REFUSAL_APPROVAL",
+        "FOUNDRY_GMAIL_DRAFT_REFUSAL_CLEANED"
+      ],
+      "default": "FOUNDRY_GMAIL_DRAFT_REFUSAL_UNSPECIFIED",
+      "description": "FoundryGmailDraftRefusal is why a Send sent nothing.\n\n - FOUNDRY_GMAIL_DRAFT_REFUSAL_DENIED: They told Google not to allow it.\n - FOUNDRY_GMAIL_DRAFT_REFUSAL_BLOCKED: Their Google administrator doesn't let Foundry send.\n - FOUNDRY_GMAIL_DRAFT_REFUSAL_LIMIT: Google takes no more email from them for now.\n - FOUNDRY_GMAIL_DRAFT_REFUSAL_REFUSED: Google refused this email.\n - FOUNDRY_GMAIL_DRAFT_REFUSAL_AWAY: Google couldn't be reached.\n - FOUNDRY_GMAIL_DRAFT_REFUSAL_BELOW: Gmail adds text under the body, now in below: read it, then send again.\n - FOUNDRY_GMAIL_DRAFT_REFUSAL_LARGE: Gmail adds more text than is shown here: reply to this one in Gmail.\n - FOUNDRY_GMAIL_DRAFT_REFUSAL_DIFFERS: The copy in their Gmail drafts was changed there; the next Send makes\nanother.\n - FOUNDRY_GMAIL_DRAFT_REFUSAL_SENDER: Gmail would send it from another of their addresses.\n - FOUNDRY_GMAIL_DRAFT_REFUSAL_GONE: The copy in their Gmail drafts is gone: sent, or deleted. The one refusal\nthat doesn't say nothing was sent.\n - FOUNDRY_GMAIL_DRAFT_REFUSAL_SIGNED_OUT: Google ended their sign-in.\n - FOUNDRY_GMAIL_DRAFT_REFUSAL_APPROVAL: Google still wants an approval: its question lapsed, or can't be shown.\n - FOUNDRY_GMAIL_DRAFT_REFUSAL_CLEANED: Foundry removed hidden characters: check it, then send again. Of the\nanswer to that Send alone, never kept."
+    },
+    "v1FoundryGmailDraftResponse": {
+      "type": "object",
+      "properties": {
+        "draft": {
+          "$ref": "#/definitions/v1FoundryGmailDraft"
+        }
+      }
+    },
+    "v1FoundryGmailDraftStatus": {
+      "type": "string",
+      "enum": [
+        "FOUNDRY_GMAIL_DRAFT_STATUS_UNSPECIFIED",
+        "FOUNDRY_GMAIL_DRAFT_STATUS_OPEN",
+        "FOUNDRY_GMAIL_DRAFT_STATUS_SENDING",
+        "FOUNDRY_GMAIL_DRAFT_STATUS_ASKING",
+        "FOUNDRY_GMAIL_DRAFT_STATUS_SENT",
+        "FOUNDRY_GMAIL_DRAFT_STATUS_DONE"
+      ],
+      "default": "FOUNDRY_GMAIL_DRAFT_STATUS_UNSPECIFIED",
+      "description": "FoundryGmailDraftStatus is where a draft stands.\n\n - FOUNDRY_GMAIL_DRAFT_STATUS_OPEN: It may be changed, sent or closed.\n - FOUNDRY_GMAIL_DRAFT_STATUS_SENDING: A Send holds it.\n - FOUNDRY_GMAIL_DRAFT_STATUS_ASKING: Google asks its person first. It may still be changed, sent or closed.\n - FOUNDRY_GMAIL_DRAFT_STATUS_SENT: Google took it: a bounce arrives in their inbox. Final.\n - FOUNDRY_GMAIL_DRAFT_STATUS_DONE: They closed it, unsent. Final."
+    },
+    "v1FoundryGmailEmail": {
+      "type": "object",
+      "properties": {
+        "to": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "At most 25 addresses in all."
+        },
+        "cc": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "subject": {
+          "type": "string",
+          "description": "At most 200 characters."
+        },
+        "body": {
+          "type": "string",
+          "description": "At most 10,000 characters."
+        }
+      },
+      "description": "FoundryGmailEmail is what a person sends: plain addresses and plain text."
+    },
+    "v1FoundryGmailPerson": {
+      "type": "object",
+      "properties": {
+        "address": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string",
+          "description": "As the thread names them, which anyone may forge; empty for none."
+        }
+      },
+      "description": "FoundryGmailPerson is someone in the thread a reply answers."
+    },
+    "v1FoundryGmailResponse": {
+      "type": "object",
+      "properties": {
+        "gmail": {
+          "$ref": "#/definitions/v1FoundryGmail"
+        }
+      }
+    },
+    "v1FoundryGmailSending": {
+      "type": "string",
+      "enum": [
+        "FOUNDRY_GMAIL_SENDING_UNSPECIFIED",
+        "FOUNDRY_GMAIL_SENDING_READY",
+        "FOUNDRY_GMAIL_SENDING_NEEDS_PERMISSION",
+        "FOUNDRY_GMAIL_SENDING_NEEDS_SIGN_IN",
+        "FOUNDRY_GMAIL_SENDING_OFF"
+      ],
+      "default": "FOUNDRY_GMAIL_SENDING_UNSPECIFIED",
+      "description": "FoundryGmailSending is whether a person's email can be sent now.\n\n - FOUNDRY_GMAIL_SENDING_NEEDS_PERMISSION: Google hasn't let Foundry send as them: StartFoundryGmail with send.\n - FOUNDRY_GMAIL_SENDING_NEEDS_SIGN_IN: Google ended their sign-in: StartFoundryGmail with send.\n - FOUNDRY_GMAIL_SENDING_OFF: Foundry doesn't send in this workspace now."
+    },
+    "v1FoundryGmailState": {
+      "type": "string",
+      "enum": [
+        "FOUNDRY_GMAIL_STATE_UNSPECIFIED",
+        "FOUNDRY_GMAIL_STATE_NOT_CONNECTED",
+        "FOUNDRY_GMAIL_STATE_CONNECTED",
+        "FOUNDRY_GMAIL_STATE_NEEDS_SIGN_IN"
+      ],
+      "default": "FOUNDRY_GMAIL_STATE_UNSPECIFIED",
+      "description": "FoundryGmailState is where a person's sign-in stands.\n\n - FOUNDRY_GMAIL_STATE_NEEDS_SIGN_IN: Google ended the sign-in (revoked, or their password changed). Not signed\nin to again within 7 days, it is deleted with the threads that read mail\nthrough it."
     },
     "v1FoundryGraphJob": {
       "type": "object",
@@ -15726,7 +16584,7 @@
         "generationTables": {
           "type": "integer",
           "format": "int32",
-          "description": "Ontologies. Tables, synced and table files, one generation reads\n(foundry.ontology.max_tables); 0 when there is no limit."
+          "description": "Ontologies. Tables, synced and table files, one generation reads\n(foundry.ontology.max_tables)."
         },
         "generationsPerHour": {
           "type": "integer",
@@ -15752,7 +16610,7 @@
           "format": "int32"
         }
       },
-      "description": "FoundryLimits are the fixed limits this deployment holds every workspace\nto, read from its configuration and the backend's own constants: what\nrefuses or stops work past them. The monthly caps are FoundryUsageEntry's\ncap_usd_micros. Amounts are millionths of a US dollar; sizes are bytes."
+      "description": "FoundryLimits are the fixed limits this deployment holds every workspace\nto, read from its configuration and the backend's own constants: what\nrefuses or stops work past them. The monthly caps are FoundryUsageEntry's\ncap_usd_micros. Amounts are millionths of a US dollar; sizes are bytes; 0\nis no limit."
     },
     "v1FoundryLoad": {
       "type": "object",
@@ -16706,7 +17564,7 @@
         "currentPeriodEnd": {
           "type": "string",
           "format": "date-time",
-          "description": "End of the paid period; unset on Free."
+          "description": "End of the paid period; unset while nothing is paid."
         },
         "cancelAtPeriodEnd": {
           "type": "boolean",
@@ -16721,9 +17579,43 @@
         },
         "sync": {
           "$ref": "#/definitions/v1FoundrySyncRules"
+        },
+        "trial": {
+          "$ref": "#/definitions/v1FoundryTrial"
+        },
+        "ended": {
+          "$ref": "#/definitions/v1FoundryPlanEnded"
+        },
+        "nextPlanCode": {
+          "type": "string",
+          "description": "With a paid tier, the code of the plan the workspace goes on with if this\none isn't renewed: one it is switching to at current_period_end (with\ncancel_at_period_end), or free. Empty when it then may start no new work,\nand while nothing is paid."
         }
       },
-      "description": "FoundryPlan is a workspace's Foundry plan as the billing system reports it now."
+      "description": "FoundryPlan is where a workspace stands with its Foundry plan now."
+    },
+    "v1FoundryPlanEnded": {
+      "type": "object",
+      "properties": {
+        "at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "why": {
+          "$ref": "#/definitions/v1FoundryPlanEndedWhy"
+        }
+      },
+      "description": "FoundryPlanEnded is a workspace that may start no new work: what it holds\nstays readable, and buying a plan starts it again. The plan above is the\nlast one it was on."
+    },
+    "v1FoundryPlanEndedWhy": {
+      "type": "string",
+      "enum": [
+        "FOUNDRY_PLAN_ENDED_WHY_UNSPECIFIED",
+        "FOUNDRY_PLAN_ENDED_WHY_TRIAL_OVER",
+        "FOUNDRY_PLAN_ENDED_WHY_PAID_OVER",
+        "FOUNDRY_PLAN_ENDED_WHY_PERSON_HAD_TRIAL"
+      ],
+      "default": "FOUNDRY_PLAN_ENDED_WHY_UNSPECIFIED",
+      "description": " - FOUNDRY_PLAN_ENDED_WHY_PERSON_HAD_TRIAL: No trial was given: the workspace's owner had one in another workspace."
     },
     "v1FoundryPlanResponse": {
       "type": "object",
@@ -16820,7 +17712,7 @@
         "usdMicros": {
           "type": "string",
           "format": "int64",
-          "description": "What its attempts were charged, in millionths of a US dollar: on a priced\nmodel an attempt that began and stopped before its result is charged the\nquestion's cap, since what it spent is unknown, so this can be more than\nits result's usage. A model priced free is charged nothing."
+          "description": "What its attempts were charged, in millionths of a US dollar: each what it\nspent, one that stopped before its result included, as it last said, so\nthis can be more than its result's usage. A model priced free is charged\nnothing."
         },
         "lastSeq": {
           "type": "integer",
@@ -16850,7 +17742,7 @@
         "reservedMicros": {
           "type": "string",
           "format": "int64",
-          "description": "What a running question holds back of the month's budget: its cap, until\nits attempt finds it runs on a model priced free, which holds back none."
+          "description": "What a running question holds back of a month's budget: its cap, until\nits attempt finds it runs on a model priced free, which holds back none."
         },
         "validAt": {
           "type": "string",
@@ -16873,7 +17765,7 @@
         "monthlyUsdMicros": {
           "type": "string",
           "format": "int64",
-          "description": "In millionths of a US dollar."
+          "description": "In millionths of a US dollar. A metered month of 0 is one that may spend\nnothing, or a grantee's with no budget of its own: the workspace's binds\nits questions, and isn't the grantee's to see."
         },
         "spentUsdMicros": {
           "type": "string",
@@ -16899,7 +17791,7 @@
         "concurrentLimit": {
           "type": "integer",
           "format": "int32",
-          "description": "Per workspace: questions running at once, and asked in an hour."
+          "description": "Per workspace: questions running at once, and asked in an hour (0 is no\nhourly limit, as on a self-hosted install)."
         },
         "hourlyLimit": {
           "type": "integer",
@@ -16907,10 +17799,10 @@
         },
         "unmetered": {
           "type": "boolean",
-          "description": "The workspace's questions run on a model priced free (its owner's\nsetting, else the deployment's default): they are charged nothing, so the\nmoney fields say nothing of what a question costs. Unset is metered."
+          "description": "No monthly budget binds the questions: the deployment sets none, as a\nself-hosted install does unless its owner sets one, or they run on a\nmodel priced free (the workspace's setting, else the deployment's\ndefault), which charges nothing. The money fields then bound nothing.\nUnset is metered."
         }
       },
-      "description": "FoundryQuestionBudget is a workspace's questions budget this calendar\nmonth (UTC), apart from its loads', and the caps every question runs\nunder. A question is refused when what the month spent plus its cap passes\nthe budget, and waits, queued, while running questions' reservations\nleave too little. On a model priced free (unmetered) nothing is charged, so\nonly the counts bind."
+      "description": "FoundryQuestionBudget is what bounds a workspace's questions: its budget\nthis calendar month (UTC), apart from its loads', where it has one, and\nthe caps every question runs under. A question is refused when what the\nmonth spent plus its cap passes the budget, and waits, queued, while\nrunning questions' reservations leave too little. Unmetered, no month's\nbudget binds them, so only the counts do."
     },
     "v1FoundryQuestionEvent": {
       "type": "object",
@@ -18572,6 +19464,20 @@
       "default": "FOUNDRY_TIER_UNSPECIFIED",
       "description": "FoundryTier is a workspace's Helix Foundry plan. Free is the absence of a\npaid tier. Max grants everything Pro does."
     },
+    "v1FoundryTrial": {
+      "type": "object",
+      "properties": {
+        "startsAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "endsAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "description": "FoundryTrial is a trial of a sold plan. The plan above is the one being\ntried, or, while starts_at is ahead, still the one the workspace has."
+    },
     "v1FoundryUsage": {
       "type": "object",
       "properties": {
@@ -18661,6 +19567,14 @@
         "limits": {
           "$ref": "#/definitions/v1FoundryLimits",
           "description": "The fixed limits every workspace here has."
+        },
+        "ai": {
+          "$ref": "#/definitions/v1FoundryAIAllowance",
+          "description": "Where the workspace stands with the AI its plan includes. Unset where\nthere is nothing to say: on an install, before the day allowances decide\n(billing.autumn.foundry.allowance_from), and for a workspace whose plan\nended before it had any. Unset too while ai_unread."
+        },
+        "aiUnread": {
+          "type": "boolean",
+          "description": "The workspace's plan can't be read now, so neither can ai, and nothing\nis stopped by it meanwhile."
         }
       }
     },
@@ -19992,7 +20906,7 @@
         },
         "budget": {
           "$ref": "#/definitions/v1FoundryQuestionBudget",
-          "description": "The workspace's questions budget this month."
+          "description": "What bounds the workspace's questions now."
         }
       }
     },
@@ -20534,7 +21448,7 @@
         "queueAhead": {
           "type": "integer",
           "format": "int32",
-          "description": "How many other generations and revisions, of any workspace, the worker\ntakes before this one: those running and those queued to start earlier.\nA number only. Set only by GetOntologyGeneration, while status is queued."
+          "description": "How many of the workspace's other generations and revisions the worker\ntakes before this one: those running and those queued to start earlier.\nWorkspaces take turns, so with none ahead it still may wait its turn. Set\nonly by GetOntologyGeneration, while status is queued."
         },
         "progress": {
           "$ref": "#/definitions/v1OntologyGenerationProgress",
@@ -20888,7 +21802,7 @@
         },
         "holdReason": {
           "type": "string",
-          "description": "Why it holds, set exactly while state is holding: review, failed,\ncapped, exports_wanted, ceiling, driver_gone, refused, too_large or\npaused; the entry it is about, and what to say (a failed step's error,\na refusal's words), which may be empty."
+          "description": "Why it holds, set exactly while state is holding: review, failed,\ncapped, exports_wanted, ceiling, driver_gone, refused, too_large, paused\nor allowance (the AI its plan includes is used up: it goes on by itself\nonce there is more); the entry it is about, and what to say (a failed\nstep's error, a refusal's words), which may be empty."
         },
         "holdEntry": {
           "type": "integer",
@@ -21832,6 +22746,10 @@
             "type": "string"
           },
           "description": "Tables to sync; empty means every table."
+        },
+        "wholeRecords": {
+          "type": "boolean",
+          "description": "A JSON file that is one object is read as one record, the lists in it\nkept, unless it is an API's answer: a list, and fields that only\ndescribe it. False reads the object's one list of records and drops the\nrest of it, as every connection made before this choice does. Unset is\ntrue in a new connection, and in an update keeps what the connection has."
         }
       },
       "description": "S3ConnectorConfig reads Parquet, JSON, JSON Lines and CSV files from a bucket."
@@ -22194,6 +23112,15 @@
         }
       },
       "description": "SnowflakeConnectorConfig reads one Snowflake database's tables through\nthe SQL API, as a user signing in with an RSA key pair, on the warehouse\nnamed: every read spends its credits."
+    },
+    "v1StartFoundryGmailResponse": {
+      "type": "object",
+      "properties": {
+        "authorizeUrl": {
+          "type": "string",
+          "description": "Google's page that asks the caller to sign in; it returns to the site's\n/gmail/connected with a code and the state."
+        }
+      }
     },
     "v1StartFoundryRelayLinkResponse": {
       "type": "object",

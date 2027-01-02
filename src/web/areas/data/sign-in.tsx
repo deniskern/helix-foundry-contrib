@@ -410,7 +410,7 @@ export function SignInAgainButton({
   const start = useSignInStart(),
     { notify } = useWorkspace();
   useEffect(() => {
-    if (start.error) notify(errorText(start.error), true);
+    if (start.error) notify(errorText(start.error), start.error);
   }, [start.error]);
   return (
     <Button
@@ -492,7 +492,7 @@ export function AccountNotices({
         <Callout
           icon={PlugZap}
           tone="muted"
-          title={`Connected, but ${provider} can’t read everything it names`}
+          title={`Connected, but ${provider} isn’t read in full`}
           text={sentence(arrival.discoveryProblem)}
           action={
             <span className="on-card-actions">

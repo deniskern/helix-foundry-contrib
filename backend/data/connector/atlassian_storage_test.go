@@ -44,6 +44,15 @@ func TestConfluenceMarkdown(t *testing.T) {
 				`<p>Owner: Ada</p></ac:rich-text-body></ac:structured-macro><ac:structured-macro ac:name="toc"/>` +
 				`<ac:structured-macro ac:name="html"><ac:plain-text-body><![CDATA[shown as text]]></ac:plain-text-body></ac:structured-macro>`,
 			"Owner: Ada\n\nshown as text"},
+		"a date, an empty time element, is its day": {
+			`<p>Ship <time datetime="2026-03-15" /> or <time datetime="2026-04-01"/>, not later.</p>`,
+			"Ship 2026-03-15 or 2026-04-01, not later."},
+		"a date in a table, in a task, with text of its own, and in code": {
+			`<table><tbody><tr><th>Due</th></tr><tr><td><time datetime="2026-03-15" /></td></tr></tbody></table>` +
+				`<ac:task-list><ac:task><ac:task-status>incomplete</ac:task-status><ac:task-body>ship <time datetime="2026-04-01" /></ac:task-body></ac:task></ac:task-list>` +
+				`<p>On <time datetime="2026-05-01">1 May</time><time /></p>` +
+				`<ac:structured-macro ac:name="code"><ac:plain-text-body><![CDATA[<time datetime="2026-06-01" />]]></ac:plain-text-body></ac:structured-macro>`,
+			"| Due        |\n|------------|\n| 2026-03-15 |\n\n- [ ] ship 2026-04-01\n\nOn 1 May\n\n```\n<time datetime=\"2026-06-01\" />\n```"},
 		"links by what they name": {
 			`<p><ac:link><ri:page ri:content-title="Onboarding" /><ac:plain-text-link-body><![CDATA[the guide]]></ac:plain-text-link-body></ac:link>, ` +
 				`<ac:link><ri:page ri:content-title="Runbook"/></ac:link>, <ac:link><ri:attachment ri:filename="plan.pdf"/></ac:link>, ` +
@@ -65,6 +74,25 @@ func TestConfluenceMarkdown(t *testing.T) {
 			`<table><tbody><tr><th>Name</th><th>Plan</th></tr><tr><td>Acme</td><td><ac:structured-macro ac:name="status">` +
 				`<ac:parameter ac:name="title">GOLD</ac:parameter></ac:structured-macro></td></tr></tbody></table>`,
 			"| Name | Plan |\n|------|------|\n| Acme | GOLD |"},
+		"a table Markdown can't hold keeps a row a line": {
+			`<table><tbody><tr><th>Item</th><th>Price</th><th>Sizes</th></tr>` +
+				`<tr><td>Bolt</td><td></td><td><ul><li>M4</li><li>M5 | M6</li></ul></td></tr></tbody></table>`,
+			"Item | Price | Sizes\n\nBolt |  | - M4 - M5 \\| M6"},
+		"lists side by side in cells": {
+			`<table><tbody><tr><td><ul><li>fast</li></ul></td><td><ul><li>slow</li></ul></td></tr>` +
+				`<tr><td><ul><li>small</li></ul></td><td>none</td></tr></tbody></table>`,
+			"- fast | - slow\n\n- small | none"},
+		"a pipe in a cell's code": {
+			`<table><tbody><tr><td>Check a|b</td><td><ul><li><code>ps aux | grep api</code></li></ul></td></tr></tbody></table>`,
+			"Check a\\|b | - `ps aux | grep api`"},
+		"a heading and a panel in cells": {
+			`<table><tbody><tr><td><h3>Bolt</h3></td><td>Costs 100</td></tr><tr><td>Owner</td><td><ac:structured-macro ac:name="info">` +
+				`<ac:parameter ac:name="title">Note</ac:parameter><ac:rich-text-body><p>Ask Ada</p></ac:rich-text-body></ac:structured-macro></td></tr></tbody></table>`,
+			"Bolt | Costs 100\n\nOwner | **Note** Ask Ada"},
+		"a table in a cell keeps its lines": {
+			`<table><tbody><tr><td>A</td><td><table><tbody><tr><th align="left">K</th></tr><tr><td>1</td></tr></tbody></table></td></tr>` +
+				`<tr><td>B</td><td><table><tbody><tr><td>x</td><td><ul><li>y</li></ul></td></tr><tr><td>z</td><td></td></tr></tbody></table></td></tr></tbody></table>`,
+			"A | \n\n| K |\n|:--|\n| 1 |\n\nB | \n\nx | - y\n\nz |"},
 		"an ADF panel and its fallback": {
 			`<ac:adf-extension><ac:adf-node type="panel"><ac:adf-attribute key="panel-type">note</ac:adf-attribute><ac:adf-content>` +
 				`<p>Noted.</p></ac:adf-content></ac:adf-node><ac:adf-fallback><div><p>Noted.</p></div></ac:adf-fallback></ac:adf-extension>` +

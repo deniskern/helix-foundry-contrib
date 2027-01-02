@@ -48,11 +48,7 @@ func newTableSyncs(t *testing.T, kind string, settings json.RawMessage, secret s
 	require.NoError(t, err)
 	require.NoError(t, db.CreateConnector(context.Background(), &model.Connector{ID: connectorID, WorkspaceID: ws, Kind: kind, Name: "Helpdesk",
 		Config: settings, SecretCiphertext: sealed, SecretKeyID: keyID, SecretHint: "…"}))
-	plans := config.DefaultPlans()
-	for i := range plans {
-		plans[i].Kinds = append(plans[i].Kinds, kind)
-	}
-	planCatalog, err := foundryplan.NewCatalog(plans, nil)
+	planCatalog, err := foundryplan.NewCatalog(config.DefaultPlans())
 	require.NoError(t, err)
 	bucket := &syncBucket{objects: map[string][]byte{}}
 	return tableSyncs{db: db, ws: ws, connector: connectorID, sealed: sealed, keyID: keyID, bucket: bucket, syncer: &syncer.Syncer{
@@ -60,6 +56,7 @@ func newTableSyncs(t *testing.T, kind string, settings json.RawMessage, secret s
 		Keys: keys, PlanCatalog: planCatalog, Refresh: db, Snapshots: bucket, MaxRows: 100, MaxBytes: 1 << 20, TempDir: t.TempDir(),
 		Documents: bucket, MaxDocumentBytes: 1 << 20, MaxPDFBytes: 3 << 20, MaxPerStream: 1000, PurgeGrace: time.Hour,
 		MonthBudget: func(time.Time) model.FoundryGraphBudget { return noBudget },
+		Allowances:  func(time.Time) map[string]model.FoundrySetAllowance { return nil },
 	}}
 }
 

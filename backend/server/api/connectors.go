@@ -32,9 +32,9 @@ import (
 
 const maxConnectorNameLength = 120
 
-// ListConnectorKinds lists the kinds a workspace can connect, each with the
-// lowest plan that includes it (a kind no plan of this deployment includes
-// is left out: no upgrade would unlock it), whether the caller can connect it by
+// ListConnectorKinds lists the kinds this deployment offers
+// (foundry.connectors.kinds), the same whatever plan the workspace is on, each
+// with whether the caller can connect it by
 // signing in (ProviderAccounts.Kinds; never where there is no broker), and
 // what a customer sets up for it: an S3 role's trust, or, where signed-in
 // GitHub connectors read through Helix Foundry's GitHub App, its install
@@ -44,21 +44,15 @@ func (s *Service) ListConnectorKinds(ctx context.Context, req *foundryv1.ListCon
 	if err != nil {
 		return nil, err
 	}
-	plan, err := s.workspacePlan(ctx, req.GetWorkspaceId())
-	if err != nil {
-		return nil, err
-	}
-	plans := s.foundryCatalog()
 	signIn := s.signInKinds(ctx, req.GetWorkspaceId(), actor(ctx).UserID)
 	install := s.connectorsConfig().GitHubAppInstallURL
 	resp := &foundryv1.ListConnectorKindsResponse{}
 	for _, k := range catalog.Kinds() {
-		lowest := plans.LowestWith(k.Name())
-		if lowest == nil {
+		if !catalog.Offers(k.Name()) {
 			continue
 		}
-		kind := &foundryv1.ConnectorKind{Kind: k.Name(), DisplayName: k.DisplayName(), Available: plan.Includes(k.Name()),
-			SignIn: slices.Contains(signIn, k.Name()), PlanCode: lowest.Code, RequiresPro: lowest != plans.Free()}
+		kind := &foundryv1.ConnectorKind{Kind: k.Name(), DisplayName: k.DisplayName(), Available: true,
+			SignIn: slices.Contains(signIn, k.Name())}
 		if rs, ok := k.(connector.RoleSetup); ok {
 			if principal, externalID, on := rs.Setup(req.GetWorkspaceId()); on {
 				kind.Setup = &foundryv1.ConnectorKind_S3{S3: &foundryv1.S3ConnectorSetup{PrincipalArn: principal, ExternalId: externalID}}
@@ -192,7 +186,8 @@ func (s *Service) CreateConnector(ctx context.Context, req *foundryv1.CreateConn
 		return nil, status.Errorf(codes.Internal, "seal connector credential: %v", err)
 	}
 	if foundrymodel.TakesPieces(c.Kind) {
-		err = s.createEventSource(ctx, c)
+		// events-only: a Clay source declares no fields, its rows bring them.
+		err = s.createEventSource(ctx, c, req.GetConfig().GetEvents().GetFields())
 	} else if err = s.deps.DB.CreateConnector(ctx, c); err != nil {
 		err = status.Errorf(codes.Internal, "create connector: %v", err)
 	}
@@ -395,6 +390,13 @@ func (s *Service) UpdateConnector(ctx context.Context, req *foundryv1.UpdateConn
 		if moved && kind.Name() == "microsoft_ads" {
 			return nil, status.Error(codes.InvalidArgument, "create a new connection to change the Microsoft Ads account")
 		}
+		// Nor from another Amazon seller: a connection keeps the settlements,
+		// transactions and days Amazon no longer serves, and no row says
+		// whose it is. A refresh token alone names no seller, so one of the
+		// same app goes through.
+		if moved && kind.Name() == "amazon_seller" {
+			return nil, status.Error(codes.InvalidArgument, "create a new connection to change the Amazon region or app")
+		}
 		if kept && moved {
 			return nil, status.Error(codes.InvalidArgument, "these settings connect to a different server; enter the credential again")
 		}
@@ -507,14 +509,16 @@ func (s *Service) UpdateConnector(ctx context.Context, req *foundryv1.UpdateConn
 // keepUnset is config with the connection's stored choice in it where config
 // leaves it unset, so an update from a client that doesn't know the choice
 // never changes it: a Notion connection's pages, which would widen it to
-// every shared page, and a Google Workspace connection's PDF set per folder,
-// which would take its PDFs out of the sets its ontologies read. The rest is
+// every shared page, a Google Workspace connection's PDF set per folder,
+// which would take its PDFs out of the sets its ontologies read, and how an
+// Amazon S3 connection reads a JSON file that is one object. The rest is
 // config's own, as every kind's is: an update sends the whole choice.
 func keepUnset(current *foundrymodel.Connector, config *foundryv1.ConnectorConfig) (*foundryv1.ConnectorConfig, error) {
 	notion, folders := config.GetNotion(), config.GetGoogle().GetDriveFolders()
 	unsetPages := current.Kind == "notion" && notion != nil && notion.Pages == nil
 	unsetPDFSets := current.Kind == "google" && folders != nil && folders.PdfSetPerFolder == nil
-	if !unsetPages && !unsetPDFSets {
+	unsetRecords := current.Kind == "s3" && config.GetS3() != nil && config.GetS3().WholeRecords == nil
+	if !unsetPages && !unsetPDFSets && !unsetRecords {
 		return config, nil
 	}
 	stored, err := configToProto(current.Kind, current.Config)
@@ -522,9 +526,12 @@ func keepUnset(current *foundrymodel.Connector, config *foundryv1.ConnectorConfi
 		return nil, status.Errorf(codes.Internal, "read connector %s settings: %v", current.ID, err)
 	}
 	config = proto.Clone(config).(*foundryv1.ConnectorConfig)
-	if unsetPages {
+	switch {
+	case unsetPages:
 		config.GetNotion().Pages = stored.GetNotion().Pages
-	} else {
+	case unsetRecords:
+		config.GetS3().WholeRecords = stored.GetS3().WholeRecords
+	default:
 		config.GetGoogle().GetDriveFolders().PdfSetPerFolder = stored.GetGoogle().GetDriveFolders().PdfSetPerFolder
 	}
 	return config, nil
@@ -778,7 +785,16 @@ func (s *Service) loadConnector(ctx context.Context, workspaceID, connectorID st
 	return c, nil
 }
 
-// testSource gates kinds by plan, checks the settings and proves the credential.
+// requireOffered refuses to test, make or sync a connector of a kind this
+// deployment has switched off (foundry.connectors.kinds).
+func requireOffered(catalog *connector.Catalog, kind connector.Kind) error {
+	if catalog.Offers(kind.Name()) {
+		return nil
+	}
+	return status.Errorf(codes.FailedPrecondition, "%s connections are switched off here", kind.DisplayName())
+}
+
+// testSource refuses a kind switched off, checks the settings and proves the credential.
 // It returns the settings to store, which discovery may have completed. A
 // signed-in connector's token the provider rejects asks for signing in again
 // (ACCOUNT_NEEDS_SIGN_IN). A person waits on it, so the provider's rate
@@ -787,7 +803,7 @@ func (s *Service) loadConnector(ctx context.Context, workspaceID, connectorID st
 func (s *Service) testSource(ctx context.Context, workspaceID string, kind connector.Kind, src connector.Source) (
 	json.RawMessage, connector.Discovery, error) {
 	ctx = connector.Interactive(ctx)
-	if err := s.requireKind(ctx, workspaceID, kind); err != nil {
+	if err := requireOffered(s.deps.ConnectorCatalog, kind); err != nil {
 		return nil, connector.Discovery{}, err
 	}
 	settings, err := kind.Prepare(src)

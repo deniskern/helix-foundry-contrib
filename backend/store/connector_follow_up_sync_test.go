@@ -58,11 +58,7 @@ INSERT INTO a_orders VALUES (1, 1); INSERT INTO b_lines VALUES (1, 1);`)
 	require.NoError(t, err)
 	require.NoError(t, db.CreateConnector(ctx, &model.Connector{ID: connectorID, WorkspaceID: ws, Kind: "postgres", Name: "Warehouse",
 		Config: settings, SecretCiphertext: sealed, SecretKeyID: keyID, SecretHint: "…"}))
-	plans := config.DefaultPlans()
-	for i := range plans {
-		plans[i].Kinds = append(plans[i].Kinds, "postgres")
-	}
-	planCatalog, err := foundryplan.NewCatalog(plans, nil)
+	planCatalog, err := foundryplan.NewCatalog(config.DefaultPlans())
 	require.NoError(t, err)
 	bucket := &syncBucket{objects: map[string][]byte{}}
 	s := &syncer.Syncer{
@@ -70,6 +66,7 @@ INSERT INTO a_orders VALUES (1, 1); INSERT INTO b_lines VALUES (1, 1);`)
 		Keys: keys, PlanCatalog: planCatalog, Refresh: db, Snapshots: bucket, MaxRows: 100, MaxBytes: 1 << 20, TempDir: t.TempDir(),
 		Documents: bucket, MaxDocumentBytes: 1 << 20, MaxPDFBytes: 3 << 20, MaxPerStream: 1000, PurgeGrace: time.Hour,
 		MonthBudget: func(time.Time) model.FoundryGraphBudget { return noBudget },
+		Allowances:  func(time.Time) map[string]model.FoundrySetAllowance { return nil },
 	}
 	// rowsRead are the rows each table's snapshot holds now.
 	rowsRead := func() map[string]int64 {

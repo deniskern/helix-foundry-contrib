@@ -1,7 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type {
-  ConnectorKindName,
   ConnectorMissedDocuments,
   CreateDocumentResponse,
   CreateDocumentSetRequest,
@@ -59,7 +58,10 @@ import {
   membership,
   onReset,
   type Membership,
+  hostedLimit,
+  LOCAL_TOKEN,
 } from "../state";
+import { aiUsedUp, allowanceRefusal } from "../allowance";
 import {
   advanceLoads,
   currentLoadId,
@@ -89,7 +91,7 @@ import { manages } from "./workspaces";
 // on the ontology's read-only routes (GET .../ontologies/{o}/documents...).
 //
 // - The formats of FORMATS, each by its extensions, 1 byte to 1 MiB of
-//   text and 3 MiB for any other, at most 200 documents a workspace:
+//   text and 3 MiB for any other, at most 2,000 documents a workspace:
 //   uploaded ones and uploads still within their 15 minutes (an abandoned
 //   one asked for again counts again). :content serves the text types'
 //   text, :bytes any type's bytes (base64).
@@ -124,8 +126,8 @@ import { manages } from "./workspaces";
 //   version 1 read); a new workspace starts with none. Names are trimmed, 1
 //   to 120 characters, unique in the workspace (case and accents aside; a
 //   set's own name, byte for byte, is no rename); a workspace creates up to
-//   20 sets (checked before the name), and a set holding a document isn't
-//   deleted.
+//   20 sets hosted, any number on an install (checked before the name), and
+//   a set holding a document isn't deleted.
 // - A version reads the sets of its scope (OntologyVersion.documentSetIds).
 //   A load's documents are its members (`members`): the uploaded documents
 //   of its version's scope when it was created, and those that joined since.
@@ -138,7 +140,7 @@ import { manages } from "./workspaces";
 // - A scanned PDF (its read failed as SCANNED_PDF, keeping its pages) may be
 //   read with AI, the WFE's deep read: GET :deep-read is its quote (its
 //   pages at DEEP_PAGE_MICROS each, at most DEEP_WORST_PAGE_MICROS, on the
-//   workspace's extraction model, against DEEP_READ_CAP_MICROS a month),
+//   workspace's extraction model),
 //   POST asks for it (owners and admins), which reads for twice
 //   `documentReadMs` and gives deepReadText's order form. The deep read
 //   then takes the standard one's place: the document reads as it, loads
@@ -146,8 +148,7 @@ import { manages } from "./workspaces";
 //   (`rereading`). Knobs: `deepReadUnavailable` ("DISABLED", "PROVIDER",
 //   "NO_MODEL") says why not, as the WFE's quote does (a workspace with no
 //   provider is NO_MODEL, Ollama, a compatible server or Cohere PROVIDER),
-//   `deepReadOutcome: "fail"` finds no text, and `deepReadSpentUsdMicros`
-//   is what the month spent already.
+//   and `deepReadOutcome: "fail"` finds no text.
 // - With MOCK_DOCUMENT_FIXTURES set (pnpm dev:mock sets it), Acme's General
 //   holds a CSV, a JSON and a PDF document from the start, read, to show
 //   their viewers, a scanned PDF whose read failed, and a call's WebVTT
@@ -160,27 +161,26 @@ import { manages } from "./workspaces";
 //   into such a set, renaming, describing or deleting it, and renaming,
 //   moving or deleting such a document is FAILED_PRECONDITION, saying which
 //   connection to change. They take no place among the 20 sets or their
-//   names; the 200-document cap, the same-bytes answer of a create and the
-//   workspace's list (no setId or ids) are uploads only. `ids` lists those
+//   names; hosted's 2,000-document cap (`maxDocuments` lowers it), the
+//   same-bytes answer of a create and the workspace's list (no setId or
+//   ids) are uploads only. `ids` lists those
 //   documents of either origin, deleted ones too. Deleting the connector
 //   deletes its sets and their documents. An API source's set (Pieces,
-//   ./event-sources.ts) keeps its newest 500 at every sync, and has an
-//   allowance of $5 a month of work no person started (ALLOWANCES), which
-//   the mock spends none of: `{"eventSetAllowanceSpent": true}` spends it
-//   all, and pauses the set (`paused`) once it holds documents: syncs no
-//   person started write it none, and jobs no person started hold its
-//   documents back (./loads.ts).
+//   ./event-sources.ts) keeps its newest 500 at every sync, and is paused
+//   (`paused`) while it holds documents and the workspace's AI is used up
+//   (../allowance.ts): syncs no person started write it none.
 
 /** How ontologies read a format (model.FoundryReadKind). */
 type ReadKind = "text" | "table" | "pdf";
 /** The most bytes a document holds, by how it is read (MaxBytesFor). */
 export const MAX_BYTES: Record<ReadKind, number> = {
-    text: 1_048_576,
-    table: 3_145_728,
-    pdf: 3_145_728,
-  },
-  MAX_DOCUMENTS = 200;
+  text: 1_048_576,
+  table: 3_145_728,
+  pdf: 3_145_728,
+};
 const PAGE = 50,
+  // The most `pageSize` asks for.
+  MAX_PAGE = 200,
   // The most documents `ids` names.
   MAX_IDS = 100,
   UPLOAD_TTL_MS = 15 * 60_000;
@@ -266,15 +266,11 @@ type Knobs = {
   // The most documents a connector's sync keeps in each of its sets
   // (foundry.documents.max_per_stream).
   documentsPerStream?: number;
-  // Every set with an allowance (an API source's) has spent it this month,
-  // as if work no person started had, or the workspace's share for all its
-  // API sources were spent: its syncs write and trim no documents.
-  eventSetAllowanceSpent?: boolean;
-  // A scanned PDF's deep read: why its quote says no, a deep read that
-  // finds no text, and what the month spent on them already.
+  maxDocuments?: number;
+  // A scanned PDF's deep read: why its quote says no, and a deep read that
+  // finds no text.
   deepReadUnavailable?: "DISABLED" | "PROVIDER" | "NO_MODEL";
   deepReadOutcome?: "fail";
-  deepReadSpentUsdMicros?: number;
 };
 const knobs = config as typeof config & Knobs;
 
@@ -322,76 +318,28 @@ const sets = new Map<string, StoredSet>();
 const deletedSets = new Map<string, string>();
 export const MAX_SET_NAME = 120,
   MAX_SET_DESCRIPTION = 1000,
-  MAX_SETS = 20,
+  MAX_SETS = hostedLimit(20),
   MAX_PER_STREAM = 1000;
 export const ACME_GENERAL = "set_acme_general";
 /**
- * µ$ per UTC month that work no person started may spend extracting a set
- * of a connector of each kind (FoundryConfig.SetAllowances): an API
- * source's or a Clay source's $5
- * (foundry.events.max_system_usd_per_source_month). A kind not
- * here has no allowance.
+ * Whether a set is an API source's or a Clay source's: its documents never
+ * join a load a person's job is writing, and its syncs wait while the
+ * workspace's AI is used up (setPaused).
  */
-export const ALLOWANCES: Partial<Record<ConnectorKindName, number>> = {
-  events: 5_000_000,
-  clay: 5_000_000,
+const isSourceSet = (s: StoredSet) => {
+  const kind = s.connector && connectionKind(s.connector.connectorId);
+  return !!kind && takesPieces(kind);
 };
 
 /**
- * A connector's set's allowance, what that work spent of it this month
- * (nothing in the mock, which counts no extraction against it, unless
- * `eventSetAllowanceSpent` says all of it), and whether the set is paused,
- * as the WFE's syncer decides it: it holds documents and its allowance is
- * spent. A set with none has nothing for the pause to keep.
+ * Whether syncs no person started write such a set nothing now, as the WFE's
+ * syncer decides it: it holds documents and the workspace's AI is used up. A
+ * set with none has nothing for the pause to keep.
  */
-function allowanceOf(s: StoredSet) {
-  const kind = s.connector && connectionKind(s.connector.connectorId),
-    max = kind && ALLOWANCES[kind];
-  if (max === undefined) return undefined;
-  const spent = knobs.eventSetAllowanceSpent ? max : 0;
-  return {
-    max,
-    spent,
-    paused:
-      spent >= max &&
-      [...documents.values()].some((d) => d.setId === s.id && live(d)),
-  };
-}
-
-/**
- * What work no person started spent this month on the workspace's sets of
- * connectors of `kind`, in µ$ (allowanceOf's, summed); an event source's
- * kind sums every event source's (takesPieces), whose sets share one
- * allowance.
- */
-export const systemSpend = (workspaceId: string, kind: ConnectorKindName) =>
-  [...sets.values()]
-    .filter((s) => {
-      const of = s.connector && connectionKind(s.connector.connectorId);
-      return (
-        s.workspaceId === workspaceId &&
-        !!of &&
-        (of === kind || (takesPieces(kind) && takesPieces(of)))
-      );
-    })
-    .reduce((n, s) => n + (allowanceOf(s)?.spent || 0), 0);
-
-/**
- * The API source whose month's allowance (allowanceOf) is spent for a set:
- * its name and its allowance (µ$), as the graph worker's allowanceSpent
- * names it when it holds the set's documents back from work no person
- * started; undefined for a set with room, or without an allowance.
- */
-export function spentAllowance(setId: string) {
-  const s = sets.get(setId),
-    allowance = s && allowanceOf(s);
-  if (!s?.connector || !allowance || allowance.spent < allowance.max)
-    return undefined;
-  return {
-    source: connectionName(s.connector.connectorId) || "",
-    max: allowance.max,
-  };
-}
+const setPaused = (s: StoredSet) =>
+  isSourceSet(s) &&
+  aiUsedUp(s.workspaceId) &&
+  [...documents.values()].some((d) => d.setId === s.id && live(d));
 
 // How many legacy sets Acme was given (`legacyDocumentSets`).
 let legacy = 0;
@@ -439,10 +387,9 @@ const deepReads = new Map<
 // again once its text is read (wakeReads).
 const rereading = new Set<string>();
 // A deep read's page on the mock's Claude extraction model: typical, and
-// at worst (its every page writing the most a call may), and its month.
+// at worst (its every page writing the most a call may).
 const DEEP_PAGE_MICROS = 580;
 const DEEP_WORST_PAGE_MICROS = 2_228;
-const DEEP_READ_CAP_MICROS = 10_000_000;
 // What each load read from each document, by load and document id.
 const extractions = new Map<string, DocumentExtraction>();
 const readKey = (loadId: string, documentId: string) =>
@@ -538,35 +485,10 @@ function scanOf(d: StoredDocument): { pages?: number } | undefined {
     ? { pages: "pages" in r ? r.pages : undefined }
     : undefined;
 }
-/** What the workspace's deep reads spent this month, and what live ones hold back. */
-function deepReadSpend(ws: string) {
-  let spent = knobs.deepReadSpentUsdMicros ?? 0,
-    held = 0;
-  for (const [id, r] of deepReads) {
-    if (documents.get(id)?.workspaceId !== ws) continue;
-    if (r.at > Date.now()) held += r.pages * DEEP_WORST_PAGE_MICROS;
-    else spent += r.usdMicros;
-  }
-  return { spent, held };
-}
-/**
- * For ./usage.ts: deep reads' month, as GetFoundryUsage lists it where they
- * are on; undefined where they are off.
- */
-export function deepReadUsage(ws: string) {
-  if (knobs.deepReadUnavailable === "DISABLED") return undefined;
-  const { spent, held } = deepReadSpend(ws);
-  return {
-    task: "FOUNDRY_USAGE_TASK_DEEP_READS" as const,
-    spentUsdMicros: String(spent),
-    reservedUsdMicros: String(held),
-    capUsdMicros: String(DEEP_READ_CAP_MICROS),
-  };
-}
 
 /**
  * A scanned PDF's quote, as the WFE's GetFoundryDeepReadQuote says it: why
- * not, else its pages and cost against the month's budget.
+ * not, else its pages and cost. No month's budget limits it.
  */
 function deepReadQuote(d: StoredDocument): FoundryDeepReadQuote {
   const scan = scanOf(d),
@@ -587,11 +509,6 @@ function deepReadQuote(d: StoredDocument): FoundryDeepReadQuote {
   const priced =
     unavailable === "FOUNDRY_DEEP_READ_UNAVAILABLE_UNSPECIFIED" ||
     unavailable === "FOUNDRY_DEEP_READ_UNAVAILABLE_NOT_SCANNED";
-  const { spent, held } = deepReadSpend(d.workspaceId),
-    left = Math.max(DEEP_READ_CAP_MICROS - spent - held, 0),
-    max = pages * DEEP_WORST_PAGE_MICROS;
-  if (unavailable === "FOUNDRY_DEEP_READ_UNAVAILABLE_UNSPECIFIED" && max > left)
-    unavailable = "FOUNDRY_DEEP_READ_UNAVAILABLE_BUDGET";
   const existing = !deep
     ? undefined
     : deep.at > Date.now()
@@ -614,8 +531,8 @@ function deepReadQuote(d: StoredDocument): FoundryDeepReadQuote {
     ...(priced && {
       model: aiModel(d.workspaceId, "extract") ?? "",
       estimateUsdMicros: String(pages * DEEP_PAGE_MICROS),
-      maxUsdMicros: String(max),
-      monthLeftUsdMicros: String(left),
+      maxUsdMicros: String(pages * DEEP_WORST_PAGE_MICROS),
+      ...(LOCAL_TOKEN && { unmetered: true }),
     }),
     ...(existing && { existing }),
   };
@@ -916,16 +833,18 @@ export function loadDocumentSets(
     }));
 }
 
-/** For ./ontologies.ts: the uploaded documents its reading version's scope holds. */
-export function documentCount(workspaceId: string, ontologyId: string) {
-  const { scope } = reader(ontologyId);
-  return [...documents.values()].filter(
+/** How many uploaded documents the workspace's sets `setIds` hold. */
+export const uploadedIn = (workspaceId: string, setIds: readonly string[]) =>
+  [...documents.values()].filter(
     (d) =>
       d.workspaceId === workspaceId &&
       d.status === "uploaded" &&
-      scope.includes(d.setId),
+      setIds.includes(d.setId),
   ).length;
-}
+
+/** For ./ontologies.ts: the uploaded documents its reading version's scope holds. */
+export const documentCount = (workspaceId: string, ontologyId: string) =>
+  uploadedIn(workspaceId, reader(ontologyId).scope);
 
 // ---------------------------------------------------------------- Shapes
 
@@ -934,7 +853,6 @@ export const listedSets = (workspaceId: string) =>
   documentSets(workspaceId).map(toSet);
 
 function toSet(s: StoredSet): FoundryDocumentSet {
-  const allowance = allowanceOf(s);
   return {
     id: s.id,
     name: s.name,
@@ -953,12 +871,7 @@ function toSet(s: StoredSet): FoundryDocumentSet {
             MAX_PER_STREAM,
           connectorName: connectionName(s.connector.connectorId) || "",
           connectorKind: connectionKind(s.connector.connectorId) || "",
-          monthSystemUsdMicros: String(allowance?.spent || 0),
-          // Set only for a set with an allowance.
-          ...(allowance
-            ? { maxMonthSystemUsdMicros: String(allowance.max) }
-            : {}),
-          paused: !!allowance?.paused,
+          paused: setPaused(s),
           overCap: String(s.connector.overCap || 0),
         }
       : null,
@@ -1073,10 +986,11 @@ const capped = (workspaceId: string) =>
         (d.status === "pending_upload" &&
           Date.parse(d.createdAt) >= Date.now() - UPLOAD_TTL_MS)),
   ).length;
+const maxDocuments = () => hostedLimit(knobs.maxDocuments ?? 2000);
 const full = () =>
   fail(
     "FAILED_PRECONDITION",
-    `a workspace holds up to ${MAX_DOCUMENTS} documents; delete one first`,
+    `a workspace holds up to ${maxDocuments()} documents; delete one first`,
   );
 
 /**
@@ -1216,12 +1130,12 @@ export const missedDocuments = (connectorId: string) =>
  * Drive's) is read as an upload is (readConnectorPdf): its set's readers
  * hold it while it is read, and read it once that is done. A stream turned
  * off is emptied, and its set kept, as is one the connector no longer has
- * (a Drive folder's PDFs, no longer named). A paused set (allowanceOf) takes
+ * (a Drive folder's PDFs, no longer named). A paused set (setPaused) takes
  * nothing from a sync no person started (`byPerson`): it adds, changes
  * and removes nothing, and the next one with room, or a person's, catches
  * up, since every sync offers the newest. Every ontology whose live or
  * current load reads the set reads each document added, with the trust a
- * refresh has, as no one's work; one of a set with an allowance never joins
+ * refresh has, as no one's work; one of an API source's set never joins
  * a load a person's job is writing, and waits for the extract its end owes.
  */
 export function writeConnectorDocuments(
@@ -1282,8 +1196,7 @@ export function writeConnectorDocuments(
       set.description = stream.description;
     }
     // Paused: a stream turned off still empties, which spends nothing.
-    const allowance = allowanceOf(set);
-    if (offered && !byPerson && allowance?.paused) continue;
+    if (offered && !byPerson && setPaused(set)) continue;
     const setId = set.id;
     const held = new Map(
       [...documents.values()].flatMap((d) =>
@@ -1358,7 +1271,7 @@ export function writeConnectorDocuments(
     );
     // No one's work, whoever started the sync: a set with an allowance's
     // never joins a person's load.
-    const by = allowance ? "allowance" : "sync";
+    const by = isSourceSet(set) ? "allowance" : "sync";
     for (const d of added) {
       // A PDF is read as an upload is: its loads wait for that (READING).
       const pdf = FORMATS[d.mediaType].kind === "pdf";
@@ -1523,19 +1436,29 @@ const STATUSES: readonly OntologyDocumentStatus[] = [
   "out_of_scope",
 ];
 
-/** A page of a newest-first list, by `createdAt` (see `listed`). */
+/**
+ * A page of a newest-first list, by `createdAt` (see `listed`): `pageSize`
+ * documents after `pageToken`, 50 when unset, or the WFE's refusal of a size.
+ */
 function page<T extends { createdAt: string; id: string }>(
   all: T[],
-  token: string | null,
+  query: URLSearchParams,
 ) {
+  const size = Number(query.get("pageSize") || 0);
+  if (!Number.isInteger(size) || size < 0 || size > MAX_PAGE)
+    return fail(
+      "INVALID_ARGUMENT",
+      `page_size is 1 to ${MAX_PAGE}, or 0 for ${PAGE}`,
+    );
   const sorted = [...all].sort(
     (a, b) =>
       b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id),
   );
-  const from = Number(token || 0) || 0;
+  const from = Number(query.get("pageToken") || 0) || 0,
+    to = from + (size || PAGE);
   return {
-    items: sorted.slice(from, from + PAGE),
-    nextPageToken: from + PAGE < sorted.length ? String(from + PAGE) : "",
+    items: sorted.slice(from, to),
+    nextPageToken: to < sorted.length ? String(to) : "",
   };
 }
 
@@ -1571,7 +1494,7 @@ export const documentRoutes: MockRoute[] = [
         if (
           again.status === "pending_upload" &&
           Date.parse(again.createdAt) < Date.now() - UPLOAD_TTL_MS &&
-          capped(m.workspaceId) >= MAX_DOCUMENTS
+          capped(m.workspaceId) >= maxDocuments()
         )
           return full();
         return ok({
@@ -1583,7 +1506,7 @@ export const documentRoutes: MockRoute[] = [
       const into = documentSets(m.workspaceId).find((s) => s.id === want.setId);
       if (!into) return fail("NOT_FOUND", "document set not found");
       if (into.connector) return connectorOwned(into.id, "set");
-      if (capped(m.workspaceId) >= MAX_DOCUMENTS) return full();
+      if (capped(m.workspaceId) >= maxDocuments()) return full();
       const d: StoredDocument = {
         ...want,
         id: id("doc"),
@@ -1666,12 +1589,6 @@ export const documentRoutes: MockRoute[] = [
       switch (quote.unavailable) {
         case undefined:
           break;
-        case "FOUNDRY_DEEP_READ_UNAVAILABLE_BUDGET":
-          return foundryPrecondition(
-            d.workspaceId,
-            "FOUNDRY_DEEP_READ_BUDGET",
-            "this month's budget for reading PDFs with AI has too little left for this one; it starts again on the 1st",
-          );
         case "FOUNDRY_DEEP_READ_UNAVAILABLE_DISABLED":
           return foundryPrecondition(
             d.workspaceId,
@@ -1697,6 +1614,8 @@ export const documentRoutes: MockRoute[] = [
             `no model can read it: ${quote.detail}`,
           );
       }
+      const used = allowanceRefusal(d.workspaceId, req);
+      if (used) return used;
       const pages = quote.pages || 1,
         text = deepReadText(pages);
       deepReads.set(d.id, {
@@ -1726,7 +1645,6 @@ export const documentRoutes: MockRoute[] = [
       if (isReply(m)) return m;
       advanceSyncs(m.workspaceId);
       const setId = req.query.get("setId") || "",
-        token = req.query.get("pageToken"),
         ids = req.query.getAll("ids");
       if (req.grantee && !ids.length)
         return fail(
@@ -1743,10 +1661,10 @@ export const documentRoutes: MockRoute[] = [
             "INVALID_ARGUMENT",
             `ids may name at most ${MAX_IDS} documents`,
           );
-        if (setId || token)
+        if (setId || req.query.get("pageToken") || req.query.get("pageSize"))
           return fail(
             "INVALID_ARGUMENT",
-            "ids takes no set_id or page_token: it lists those documents only",
+            "ids takes no set_id, page_token or page_size: it lists those documents only",
           );
         return ok({
           documents: [...new Set(ids)].flatMap((id) => {
@@ -1764,7 +1682,7 @@ export const documentRoutes: MockRoute[] = [
         } satisfies ListDocumentsResponse);
       }
       // Without a set: the workspace's uploads.
-      const { items, nextPageToken } = page(
+      const listing = page(
         [...documents.values()]
           .filter(
             (d) =>
@@ -1773,11 +1691,12 @@ export const documentRoutes: MockRoute[] = [
               (setId ? d.setId === setId : !d.source),
           )
           .map((d) => ({ d, id: d.id, createdAt: listed(d) })),
-        token,
+        req.query,
       );
+      if ("status" in listing) return listing;
       return ok({
-        documents: items.map((r) => toDocument(r.d)),
-        nextPageToken,
+        documents: listing.items.map((r) => toDocument(r.d)),
+        nextPageToken: listing.nextPageToken,
       } satisfies ListDocumentsResponse);
     },
   },
@@ -1976,13 +1895,14 @@ export const documentRoutes: MockRoute[] = [
               : x?.status === status);
         return keep ? [{ d, x }] : [];
       });
-      const { items, nextPageToken } = page(
+      const listing = page(
         read.map((r) => ({ ...r, id: r.d.id, createdAt: listed(r.d) })),
-        req.query.get("pageToken"),
+        req.query,
       );
+      if ("status" in listing) return listing;
       return ok({
-        documents: items.map((r) => toDocument(r.d, r.x)),
-        nextPageToken,
+        documents: listing.items.map((r) => toDocument(r.d, r.x)),
+        nextPageToken: listing.nextPageToken,
       } satisfies ListDocumentsResponse);
     },
   },
@@ -2341,10 +2261,9 @@ onReset(() => {
   delete knobs.documentReadMs;
   delete knobs.deepReadUnavailable;
   delete knobs.deepReadOutcome;
-  delete knobs.deepReadSpentUsdMicros;
   delete knobs.legacyDocumentSets;
   delete knobs.documentsPerStream;
-  delete knobs.eventSetAllowanceSpent;
+  delete knobs.maxDocuments;
   sets.set(ACME_GENERAL, {
     id: ACME_GENERAL,
     workspaceId: "ws_acme",

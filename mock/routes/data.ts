@@ -14,7 +14,6 @@ import type {
   ConnectorSyncResponse,
   ConnectorSyncStatus,
   DatabaseConnectorConfig,
-  ClayConnectorConfig,
   ShopifyConnectorConfig,
   ListConnectorKindsResponse,
   ListConnectorSyncsResponse,
@@ -43,7 +42,7 @@ import {
   onReset,
   type Membership,
 } from "../state";
-import { isFoundryMax, isFoundryPro, proRequired } from "./billing";
+import { isFoundryMax, isFoundryPro, proRequired, stopped } from "./billing";
 import {
   dropConnectorDocuments,
   missedDocuments,
@@ -73,11 +72,15 @@ import {
   eventFields,
   forgetEventSource,
   holdsBatches,
-  lockTextField,
   pieceStreams,
+  settleFields,
   syncEventSource,
 } from "./event-sources";
-import { pieceSettings, takesPieces } from "../event-pieces";
+import {
+  pieceSettings,
+  takesPieces,
+  type PieceSettings,
+} from "../event-pieces";
 import { foundryPrecondition } from "./ai";
 import {
   forgetGateway,
@@ -301,6 +304,9 @@ type StoredSync = {
   // A follow-up's: the live sync it was asked after. It stays queued until
   // that sync ends, however it ends, and its clock starts there.
   follows?: string;
+  // Until when it was held, queued, as its workspace's plan had ended: its
+  // clock starts there.
+  heldUntil?: number;
   // Whether a person started it (Sync now, an API source's text field
   // change), whose documents it writes even into a paused set
   // (./documents.ts writeConnectorDocuments).
@@ -645,8 +651,13 @@ function advance(s: StoredSync) {
   const followed = s.follows && syncs.find((x) => x.id === s.follows);
   if (followed) advance(followed);
   if (followed && live(followed)) return;
-  const from = Date.parse(
-      followed ? followed.finishedAt || s.createdAt : s.createdAt,
+  if (!s.startedAt && stopped(s.workspaceId)) {
+    s.heldUntil = Date.now();
+    return;
+  }
+  const from = Math.max(
+      s.heldUntil ?? 0,
+      Date.parse(followed ? followed.finishedAt || s.createdAt : s.createdAt),
     ),
     age = Date.now() - from,
     queuedMs = s.runMs / 4;
@@ -682,15 +693,7 @@ function advance(s: StoredSync) {
             knobs.rejectStoredKeys && !c.source.signIn
               ? { ...c.source, secret: `bad${c.source.secret}` }
               : c.source,
-            {
-              tables: new Set(held?.keys()),
-              // Pro adds cursor capture, and Max the database's log.
-              captures: isFoundryMax(c.workspaceId)
-                ? ["cursor", "log"]
-                : isFoundryPro(c.workspaceId)
-                  ? ["cursor"]
-                  : [],
-            },
+            new Set(held?.keys()),
           );
   if ("permanent" in written) {
     s.status = "CONNECTOR_SYNC_STATUS_FAILED";
@@ -951,6 +954,7 @@ function responseConfig(
         description: settings.events.description || "",
         fields: connectorId ? eventFields(connectorId) : [],
         textField: settings.events.textField || "",
+        idField: settings.events.idField || "",
       },
     };
   if ("clay" in settings)
@@ -1275,6 +1279,7 @@ function responseConfig(
         prefix: s.prefix || "",
         region: s.region || "",
         tables: s.tables || [],
+        wholeRecords: !!s.wholeRecords,
         // The auth oneof: only the member set is emitted.
         ...("keys" in s
           ? {
@@ -1782,7 +1787,7 @@ const discoveryJson = (
 
 const sourceFailure = (e: SourceError) => fail(e.code, e.message);
 
-// testSource: the Pro gate, the settings check, then discovery. A
+// testSource: the settings check, then discovery. A
 // signed-in connector's (`signIn`) reads with the broker's token.
 export function testSource(
   workspaceId: string,
@@ -1791,12 +1796,6 @@ export function testSource(
 ): { source: Source; discovery: ConnectorDiscovery } | MockReply {
   const prepared = prepare(config, workspaceId, signIn);
   if ("code" in prepared) return sourceFailure(prepared);
-  const kind = kinds.find((k) => k.name === prepared.kind)!;
-  if (kind.requiresPro && !isFoundryPro(workspaceId))
-    return proRequired(
-      workspaceId,
-      `${kind.displayName} connectors need Foundry Pro`,
-    );
   // The WFE's requireLogCapture: CDC reads the log, which only Max allows.
   const settings = prepared.settings as Record<
     string,
@@ -1894,8 +1893,6 @@ export const dataRoutes: MockRoute[] = [
         kinds: kinds.map((k) => ({
           kind: k.name,
           displayName: k.displayName,
-          requiresPro: k.requiresPro,
-          available: !k.requiresPro || isFoundryPro(req.params.workspaceId!),
           signIn: signInOffered(k.name),
           // The setup oneof: set for s3 (and redshift, whose roles trust
           // the same principal) where role access is configured,
@@ -1989,10 +1986,16 @@ export const dataRoutes: MockRoute[] = [
         tested.discovery,
       );
       if (!Array.isArray(excluded)) return excluded;
-      // An API source's text field is locked as a string from the start.
+      // An API source's declared fields are its schema, and its text field
+      // is locked as a string in it, from the start.
       const connectorId = id("conn"),
-        textField = pieceSettings(tested.source.settings)?.textField,
-        lock = textField ? lockTextField(connectorId, textField) : undefined;
+        settings = pieceSettings(tested.source.settings),
+        lock =
+          settings &&
+          settleFields(connectorId, {
+            fields: config.events?.fields,
+            textField: settings.textField,
+          });
       if (lock && typeof lock !== "function") return lock;
       const at = now();
       const c: StoredConnector = {
@@ -2065,7 +2068,8 @@ export const dataRoutes: MockRoute[] = [
           );
         // Notion's pages mode left out keeps the stored one, as the WFE's
         // keepUnset does: an older client never widens it unasked. Nor does
-        // one that doesn't know Google's PDF set per folder change it.
+        // one that doesn't know Google's PDF set per folder, or how Amazon
+        // S3 reads a JSON file that is one object, change it.
         if (
           c.kind === "notion" &&
           config.notion &&
@@ -2082,6 +2086,13 @@ export const dataRoutes: MockRoute[] = [
         )
           config.google.driveFolders.pdfSetPerFolder =
             c.source.settings.google.driveFolders?.pdfSetPerFolder;
+        if (
+          c.kind === "s3" &&
+          config.s3 &&
+          config.s3.wholeRecords === undefined &&
+          "s3" in c.source.settings
+        )
+          config.s3.wholeRecords = !!c.source.settings.s3.wholeRecords;
         if (takesPieces(c.kind)) {
           // UpdateEventSource, under the lock sends take: the description
           // and the text field, each only when sent, and an update that
@@ -2093,9 +2104,8 @@ export const dataRoutes: MockRoute[] = [
           // are never written.
           const prepared = prepare(config, c.workspaceId);
           if ("code" in prepared) return sourceFailure(prepared);
-          const held: ClayConnectorConfig =
-              pieceSettings(c.source.settings) || {},
-            asked: ClayConnectorConfig =
+          const held: PieceSettings = pieceSettings(c.source.settings) || {},
+            asked: PieceSettings =
               (prepared.kind === c.kind && pieceSettings(prepared.settings)) ||
               {};
           textChanged =
@@ -2106,15 +2116,19 @@ export const dataRoutes: MockRoute[] = [
               "FAILED_PRECONDITION",
               "a sync of this API source is running; change its text field in a minute",
             );
-          if (textChanged && asked.textField) {
-            const locked = lockTextField(c.id, asked.textField);
-            if (typeof locked !== "function") return locked;
-            lock = locked;
-          }
+          const settled = settleFields(c.id, {
+            fields: config.events?.fields,
+            held: held.textField,
+            textField: textChanged ? asked.textField : undefined,
+          });
+          if (typeof settled !== "function") return settled;
+          lock = settled;
           if (
             asked.description !== undefined ||
             asked.textField !== undefined ||
-            asked.keyColumn !== undefined
+            asked.keyColumn !== undefined ||
+            asked.idField !== undefined ||
+            config.events?.fields?.length
           )
             source = {
               ...c.source,
@@ -2331,6 +2345,14 @@ export const dataRoutes: MockRoute[] = [
               "create a new connection to change the Microsoft Ads account",
             );
           if (
+            c.kind === "amazon_seller" &&
+            target(tested.source.settings) !== target(c.source.settings)
+          )
+            return fail(
+              "INVALID_ARGUMENT",
+              "create a new connection to change the Amazon region or app",
+            );
+          if (
             kept &&
             target(tested.source.settings) !== target(c.source.settings)
           )
@@ -2374,7 +2396,7 @@ export const dataRoutes: MockRoute[] = [
           c.kind === "clay"
             ? "set a name, description, text field or key column to update"
             : takesPieces(c.kind)
-              ? "set a name, description or text field to update"
+              ? "set a name, description, text field, id field or fields to update"
               : "set a name or config to update",
         );
       const refused =
@@ -2440,12 +2462,6 @@ export const dataRoutes: MockRoute[] = [
     handle: (req) => {
       const c = access(req, true) || load(req, req.params.id!);
       if (!isConnector(c)) return c;
-      const kind = kinds.find((k) => k.name === c.kind)!;
-      if (kind.requiresPro && !isFoundryPro(c.workspaceId))
-        return proRequired(
-          c.workspaceId,
-          `${kind.displayName} connectors need Foundry Pro`,
-        );
       const { followUp } = (req.body ?? {}) as SyncConnectorRequest;
       if (c.account?.broken)
         return refusedFor("ACCOUNT_NEEDS_SIGN_IN", brokenMessage(c));

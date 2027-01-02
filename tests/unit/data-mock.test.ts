@@ -123,125 +123,65 @@ beforeEach(() => {
 afterEach(() => vi.useRealTimers());
 
 describe("connector kinds", () => {
-  it("offers every kind, the database and file ones only on Foundry Pro", () => {
-    // Slack, Notion and Google Workspace are on every plan, as the other
-    // apps are.
-    // API sources (events) and SharePoint Server are on every plan.
-    const kinds = (ws: string) =>
-      ok<{ kinds: { kind: string; available: boolean }[] }>(
-        call("GET", `${base(ws)}/connector-kinds`),
-      ).kinds.map((k) => `${k.kind}:${k.available}`);
-    expect(kinds(ACME)).toEqual([
-      "stripe:true",
-      "workos:true",
-      "posthog:true",
-      "github:true",
-      "linear:true",
-      "calcom:true",
-      "granola:true",
-      "slack:true",
-      "notion:true",
-      "google:true",
-      "databuddy:true",
-      "attio:true",
-      "postgres:true",
-      "mysql:true",
-      "s3:true",
-      "sqlserver:true",
-      "snowflake:true",
-      "bigquery:true",
-      "clickhouse:true",
-      "mongodb:true",
-      "oracle:true",
-      "redshift:true",
-      "databricks:true",
-      "sap_hana:true",
-      "salesforce:true",
-      "atlassian:true",
-      "microsoft365:true",
-      "powerbi:true",
-      "hubspot:true",
-      "convex:true",
-      "shopify:true",
-      "klaviyo:true",
-      "meta_ads:true",
-      "google_ads:true",
-      "microsoft_ads:true",
-      "amazon_seller:true",
-      "triple_whale:true",
-      "paypal:true",
-      "mollie:true",
-      "sevdesk:true",
-      "dealhub:true",
-      "apollo:true",
-      "rest:true",
-      "ebay:true",
-      "clay:true",
-      "events:true",
-      "sharepoint_server:true",
-    ]);
-    expect(kinds(GLOBEX)).toEqual([
-      "stripe:true",
-      "workos:true",
-      "posthog:true",
-      "github:true",
-      "linear:true",
-      "calcom:true",
-      "granola:true",
-      "slack:true",
-      "notion:true",
-      "google:true",
-      "databuddy:true",
-      "attio:true",
-      "postgres:false",
-      "mysql:false",
-      "s3:false",
-      "sqlserver:false",
-      "snowflake:false",
-      "bigquery:false",
-      "clickhouse:false",
-      "mongodb:false",
-      "oracle:false",
-      "redshift:false",
-      "databricks:false",
-      "sap_hana:false",
-      "salesforce:true",
-      "atlassian:true",
-      "microsoft365:true",
-      "powerbi:true",
-      "hubspot:true",
-      "convex:false",
-      "shopify:true",
-      "klaviyo:true",
-      "meta_ads:true",
-      "google_ads:true",
-      "microsoft_ads:true",
-      "amazon_seller:true",
-      "triple_whale:true",
-      "paypal:true",
-      "mollie:true",
-      "sevdesk:true",
-      "dealhub:true",
-      "apollo:true",
-      "rest:false",
-      "ebay:true",
-      "clay:true",
-      "events:true",
-      "sharepoint_server:true",
-    ]);
+  it("offers every kind on every plan", () => {
+    const kinds = () =>
+      ok<{ kinds: { kind: string }[] }>(
+        call("GET", `${base(GLOBEX)}/connector-kinds`),
+      ).kinds.map((k) => k.kind);
+    const every = [
+      "stripe",
+      "workos",
+      "posthog",
+      "github",
+      "linear",
+      "calcom",
+      "granola",
+      "slack",
+      "notion",
+      "google",
+      "databuddy",
+      "attio",
+      "postgres",
+      "mysql",
+      "s3",
+      "sqlserver",
+      "snowflake",
+      "bigquery",
+      "clickhouse",
+      "mongodb",
+      "oracle",
+      "redshift",
+      "databricks",
+      "sap_hana",
+      "salesforce",
+      "atlassian",
+      "microsoft365",
+      "powerbi",
+      "hubspot",
+      "convex",
+      "shopify",
+      "klaviyo",
+      "meta_ads",
+      "google_ads",
+      "microsoft_ads",
+      "amazon_seller",
+      "triple_whale",
+      "paypal",
+      "mollie",
+      "sevdesk",
+      "dealhub",
+      "apollo",
+      "rest",
+      "ebay",
+      "clay",
+      "events",
+      "sharepoint_server",
+    ];
+    expect(kinds()).toEqual(every);
     setFoundryPlan(GLOBEX, "FOUNDRY_TIER_PRO");
-    expect(kinds(GLOBEX)).toEqual(
-      expect.arrayContaining(["mysql:true", "s3:true"]),
-    );
-    // Max grants what Pro grants.
+    expect(kinds()).toEqual(every);
     setFoundryPlan(GLOBEX, "FOUNDRY_TIER_MAX");
-    expect(kinds(GLOBEX)).toEqual(
-      expect.arrayContaining(["postgres:true", "mysql:true", "s3:true"]),
-    );
-    setFoundryPlan(GLOBEX, "FOUNDRY_TIER_FREE");
-    expect(kinds(GLOBEX)).toEqual(
-      expect.arrayContaining(["mysql:false", "s3:false"]),
-    );
+    expect(kinds()).toEqual(every);
   });
 
   it("gives s3 the role setup of the workspace, unless role access is off", () => {
@@ -2422,18 +2362,6 @@ describe("testing and creating", () => {
       },
     });
 
-    // Free has no Convex.
-    expect(
-      call("POST", `${base(GLOBEX)}/connectors`, {
-        name: "Convex",
-        config: { convex: { deploymentUrl: url, apiKey: key() } },
-      }).body,
-    ).toMatchObject({
-      code: 9,
-      message: "Convex connectors need Foundry Pro",
-      details: [{ reason: "FOUNDRY_PRO_REQUIRED" }],
-    });
-
     const c = create({
       convex: {
         deploymentUrl: url,
@@ -2612,10 +2540,10 @@ describe("testing and creating", () => {
       "balance_transactions",
       "disputes",
     ]);
-    // Each keyed by id, but a bundle's components, by their two variants.
+    // Each keyed by id, but a bundle's components, by their two variants too.
     const { product_variant_components, ...others } = keys(all);
     expect(product_variant_components).toBe(
-      "product_variant_id+component_variant_id",
+      "product_variant_id+component_variant_id+id",
     );
     expect(new Set(Object.values(others))).toEqual(new Set(["id"]));
     expect(links(all, "product_variant_components")).toEqual([
@@ -2986,6 +2914,11 @@ describe("testing and creating", () => {
       }),
     );
     expect(chosen.config.metaAds.breakdowns).toEqual(["region", "hourly"]);
+    // Meta serves hours for 13 months, less than the default two years.
+    expect(plain.discovery.warnings).toEqual([]);
+    expect(chosen.discovery.warnings).toEqual([
+      "Meta serves insights by hour of day only from 2025-10-01 on, so ad_insights_hourly never reads the days before it; each day Foundry reads stays once Meta no longer serves it",
+    ]);
     expect(keys(chosen)).toMatchObject({
       ad_insights_region_daily: "ad_id+date+region",
       ad_insights_hourly:
@@ -3520,8 +3453,8 @@ describe("testing and creating", () => {
     expect(c.secretHint).toBe("Atzr|…9f2a");
     const patch = (config: unknown) =>
       call("PATCH", `${base()}/connectors/${c.id}`, { name: c.name, config });
-    // Both blank keep the pair; one alone is refused; another app's or
-    // region's settings take the pair again.
+    // Both blank keep the pair; one alone is refused; another region or app
+    // takes a new connection, its own pair entered or not.
     expect(
       ok<{ connector: Connector }>(
         patch(
@@ -3541,18 +3474,24 @@ describe("testing and creating", () => {
     expect(refusal(patch(seller({ refreshToken: "" }))).message).toBe(
       "enter the client secret and the refresh token together: a change to either needs both",
     );
-    expect(
-      refusal(
-        patch(
-          seller({
-            region: "na",
-            clientSecret: "",
-            refreshToken: "",
-          }),
-        ),
-      ).message,
-    ).toBe(
-      "these settings connect to a different server; enter the credential again",
+    for (const other of [
+      { region: "na", clientSecret: "", refreshToken: "" },
+      { region: "na" },
+      { clientId: clientId + "ef" },
+    ])
+      expect(refusal(patch(seller(other)))).toEqual({
+        status: 400,
+        message: "create a new connection to change the Amazon region or app",
+      });
+    vi.advanceTimersByTime(3000);
+    // A rotated secret of the same app goes through.
+    ok(
+      patch(
+        seller({
+          marketplaceIds: ["A13V1IB3VIYZZH", "A1PA6795UKMFR9"],
+          clientSecret: secret("rotated"),
+        }),
+      ),
     );
     vi.advanceTimersByTime(3000);
     const read = ok<{ connector: Connector }>(
@@ -3582,7 +3521,7 @@ describe("testing and creating", () => {
       },
     });
     expect(test(seller({ extraTables: ["orders"] })).message).toBe(
-      '"orders" is no table this connector can add: choose transaction_breakdowns, fba_fee_estimates, fba_inventory_ledger, storage_fees, long_term_storage_fees, storage_overage_fees, reimbursements, removal_orders, removal_shipments, stranded_inventory, replacements, seller_feedback or seller_performance',
+      '"orders" is no table this connector can add: choose transaction_breakdowns, fba_fee_estimates, fba_inventory_ledger, storage_fees, long_term_storage_fees, storage_overage_fees, reimbursements, removal_orders, removal_shipments, stranded_inventory, replacements, seller_feedback, seller_performance or vat_transactions',
     );
     expect(
       test(seller({ extraTables: ["storage_fees"], reportMonths: 19 })).message,
@@ -3621,6 +3560,36 @@ describe("testing and creating", () => {
       "replacements: Amazon reports replacements only in North America and India",
       "seller_performance: the app lacks the Selling Partner Insights role: add it to the app in Seller Central, authorize the app again and enter the new refresh token",
     ]);
+    // VAT transactions take a role of their own, in the stores Amazon
+    // reports VAT for, and at least 2 months whatever is chosen.
+    const vat = (extra: Record<string, unknown> = {}, word = "") =>
+      tested(seller({ extraTables: ["vat_transactions"], ...extra }, word));
+    expect(keys(vat())).toMatchObject({
+      vat_transactions:
+        "activity_transaction_id+transaction_type+transaction_event_id+seller_sku",
+    });
+    expect(vat({}, "notax").discovery.unavailable).toEqual([
+      "vat_transactions: the app lacks the Tax Invoicing role: add it to the app in Seller Central, authorize the app again and enter the new refresh token",
+    ]);
+    expect(
+      vat({ region: "na", marketplaceIds: [] }).discovery.unavailable,
+    ).toEqual([
+      "vat_transactions: Amazon reports VAT transactions only for Belgium, France, Germany, Ireland, Italy, the Netherlands, Poland, Spain, Sweden, the UK, Saudi Arabia and the UAE",
+    ]);
+    const reports = (extraTables: string[]) =>
+      Number(
+        /about (\d+) reports/.exec(
+          tested(
+            seller({
+              historyStart: "",
+              marketplaceIds: [],
+              extraTables,
+              reportMonths: 1,
+            }),
+          ).discovery.warnings[0],
+        )![1],
+      );
+    expect(reports(["vat_transactions"]) - reports(["storage_fees"])).toBe(1);
     // Months go only with a dated stream, and 3 is the default.
     expect(
       tested(seller({ extraTables: ["stranded_inventory"], reportMonths: 6 }))
@@ -4976,7 +4945,7 @@ describe("testing and creating", () => {
     );
   });
 
-  it("discovers typed tables with keys, sorted, and none in another schema", () => {
+  it("discovers typed tables with keys, sorted, and refuses a schema without one", () => {
     const tables = (config: unknown) =>
       ok<any>(call("POST", `${base()}/connectors:test`, { config })).discovery
         .tables;
@@ -5012,7 +4981,15 @@ describe("testing and creating", () => {
     expect(tables({ mysql: pg().postgres })[0].columns[0].type).toBe(
       "char(36)",
     );
-    expect(tables(pg({ schema: "analytics" }))).toEqual([]);
+    expect(
+      refusal(
+        call("POST", `${base()}/connectors:test`, {
+          config: pg({ schema: "analytics" }),
+        }),
+      ).message,
+    ).toBe(
+      "schema analytics has no tables; check the schema's name, then test again",
+    );
   });
 
   // SQL Server shares the database form: port 1433 and schema dbo by
@@ -5115,10 +5092,6 @@ describe("testing and creating", () => {
       },
     });
     expect(created.secretHint).toMatch(/^SHA256:/);
-    expect(
-      refusal(call("POST", `${base(GLOBEX)}/connectors:test`, { config: sf() }))
-        .message,
-    ).toBe("Snowflake connectors need Foundry Pro");
   });
 
   // Oracle reads SCHEMA.TABLE names of the SALES schema with a password:
@@ -5311,11 +5284,6 @@ describe("testing and creating", () => {
       call("GET", `${base()}/connectors/${c.id}`),
     ).connector;
     expect(read.tables!.map((t) => t.name)).toEqual(["SALES.ORDERS"]);
-    expect(
-      refusal(
-        call("POST", `${base(GLOBEX)}/connectors:test`, { config: ora() }),
-      ).message,
-    ).toBe("Oracle connectors need Foundry Pro");
   });
 
   // Redshift reads the Shop database's public schema with its own checks:
@@ -5431,10 +5399,6 @@ describe("testing and creating", () => {
     });
     expect(created.config.redshift.password).toBeUndefined();
     expect(created.secretHint).toBe("IAM role");
-    expect(
-      refusal(call("POST", `${base(GLOBEX)}/connectors:test`, { config: rs() }))
-        .message,
-    ).toBe("Amazon Redshift connectors need Foundry Pro");
     // A password is kept on an edit only for the same endpoint and port.
     const withPassword = create(rs(), "Warehouse 2");
     const edit = (config: unknown) =>
@@ -5610,10 +5574,6 @@ describe("testing and creating", () => {
     ).toBe(
       "these settings connect to a different server; enter the credential again",
     );
-    expect(
-      refusal(call("POST", `${base(GLOBEX)}/connectors:test`, { config: db() }))
-        .message,
-    ).toBe("Databricks connectors need Foundry Pro");
   });
 
   // A catalog with metric views lists their definitions as three tables of
@@ -5782,11 +5742,6 @@ describe("testing and creating", () => {
     expect(
       JSON.stringify(call("GET", `${base()}/connectors`).body),
     ).not.toContain("Secret-1");
-    expect(
-      refusal(
-        call("POST", `${base(GLOBEX)}/connectors:test`, { config: hana() }),
-      ).message,
-    ).toBe("SAP HANA connectors need Foundry Pro");
   });
 
   // BigQuery reads the Shop tables as the sales dataset with a service
@@ -5925,10 +5880,6 @@ describe("testing and creating", () => {
     expect(created.secretHint).toBe(
       "foundry@acme-analytics.iam.gserviceaccount.com…1a2b",
     );
-    expect(
-      refusal(call("POST", `${base(GLOBEX)}/connectors:test`, { config: bq() }))
-        .message,
-    ).toBe("BigQuery connectors need Foundry Pro");
   });
 
   // ClickHouse reads the Shop tables of database shop as DATABASE.TABLE: its
@@ -6068,10 +6019,6 @@ describe("testing and creating", () => {
         }),
       ).config.clickhouse,
     ).toMatchObject({ host: "ch.example.com", port: 8123, disableTls: true });
-    expect(
-      refusal(call("POST", `${base(GLOBEX)}/connectors:test`, { config: ch() }))
-        .message,
-    ).toBe("ClickHouse connectors need Foundry Pro");
   });
 
   // MongoDB takes the password out of its connection string, keeps only the
@@ -6297,11 +6244,6 @@ describe("testing and creating", () => {
     ).toBe(
       "these settings connect to a different server; enter the credential again",
     );
-    expect(
-      refusal(
-        call("POST", `${base(GLOBEX)}/connectors:test`, { config: mongo() }),
-      ).message,
-    ).toBe("MongoDB connectors need Foundry Pro");
   });
 
   it("tests a SQL Server database with its defaults and triggers", () => {
@@ -6340,13 +6282,9 @@ describe("testing and creating", () => {
       "orders: the user may not SELECT from it",
     ]);
     expect(partial.tables.map((t: any) => t.name)).not.toContain("orders");
-    expect(
-      ok<any>(
-        call("POST", `${base()}/connectors:test`, {
-          config: ms({ schema: "sales" }),
-        }),
-      ).discovery.tables,
-    ).toEqual([]);
+    expect(test(ms({ schema: "sales" })).message).toBe(
+      "schema sales has no table the user may SELECT from; check its name and grant the user SELECT on it (GRANT SELECT ON SCHEMA::[sales] TO [ro]), then test again",
+    );
     const created = ok<any>(
       call("POST", `${base()}/connectors`, { name: "Sales", config: ms() }),
     ).connector;
@@ -6375,30 +6313,6 @@ describe("testing and creating", () => {
     expect(
       test(ms({ tables: ["orders"], cursorColumns: { audit: "rv" } })).message,
     ).toBe("cursor column rv names table audit, which is not chosen");
-    expect(
-      refusal(call("POST", `${base(GLOBEX)}/connectors:test`, { config: ms() }))
-        .message,
-    ).toBe("SQL Server connectors need Foundry Pro");
-  });
-
-  it("gates the database kinds on Foundry Pro with the billing reason", () => {
-    const reply = call("POST", `${base(GLOBEX)}/connectors`, {
-      name: "Shop",
-      config: pg(),
-    });
-    expect(reply.status).toBe(400);
-    expect(reply.body).toMatchObject({
-      code: 9,
-      message: "PostgreSQL connectors need Foundry Pro",
-      details: [{ reason: "FOUNDRY_PRO_REQUIRED" }],
-    });
-    expect(
-      refusal(
-        call("POST", `${base(GLOBEX)}/connectors:test`, {
-          config: { mysql: pg().postgres },
-        }),
-      ).message,
-    ).toBe("MySQL connectors need Foundry Pro");
   });
 
   it("creates a connector whose responses never carry the credential", () => {
@@ -6747,8 +6661,12 @@ describe("syncs", () => {
     expect(stripe.discovery.tables[0]).not.toHaveProperty("estimatedRows");
   });
 
-  it("fails a table over the row limit alone, syncing the rest", () => {
-    const c = create(pg({ database: "bigshop" }), "Big shop");
+  // So does a new one a cursor column follows.
+  it.each([
+    ["read in full", {}],
+    ["a cursor column follows", { cursorColumns: { orders: "updated_at" } }],
+  ])("fails a table over the row limit alone: %s", (_, follow) => {
+    const c = create(pg({ database: "bigshop", ...follow }), "Big shop");
     syncOf(c.id);
     vi.advanceTimersByTime(3000);
     const failed = ok<{ connector: Connector }>(
@@ -6767,25 +6685,6 @@ describe("syncs", () => {
       "products",
       "users",
     ]);
-  });
-
-  it("pauses on a new table over the row limit that a cursor column follows", () => {
-    const c = create(
-      pg({ database: "bigshop", cursorColumns: { orders: "updated_at" } }),
-      "Big shop",
-    );
-    syncOf(c.id);
-    vi.advanceTimersByTime(3000);
-    const failed = ok<{ connector: Connector }>(
-      call("GET", `${base()}/connectors/${c.id}`),
-    ).connector;
-    const why =
-      "table orders has more than 2,000,000 rows, the most one table may hold";
-    expect(failed.lastSync).toMatchObject({
-      status: "CONNECTOR_SYNC_STATUS_FAILED",
-      error: why,
-    });
-    expect(failed.schedule?.pausedReason).toBe(why);
   });
 
   it("counts a failed table's kept rows in a partial sync's rows", () => {
@@ -6921,22 +6820,20 @@ describe("syncs", () => {
     ).toBe("CONNECTOR_SYNC_STATUS_SUCCEEDED");
   });
 
-  it("refuses a database sync once the workspace leaves Pro", () => {
-    setFoundryPlan(GLOBEX, "FOUNDRY_TIER_PRO");
-    const c = create(pg(), "Shop", GLOBEX);
-    setFoundryPlan(GLOBEX, "FOUNDRY_TIER_FREE");
-    expect(
-      refusal(call("POST", `${base(GLOBEX)}/connectors/${c.id}:sync`, {}))
-        .message,
-    ).toBe("PostgreSQL connectors need Foundry Pro");
-  });
-
-  it("tests and creates a database on Max, as on Pro", () => {
-    setFoundryPlan(GLOBEX, "FOUNDRY_TIER_MAX");
-    expect(
-      call("POST", `${base(GLOBEX)}/connectors:test`, { config: pg() }).status,
-    ).toBe(200);
-    expect(create(pg(), "Shop", GLOBEX).name).toBe("Shop");
+  it("tests, creates and syncs a database on every plan", () => {
+    for (const tier of [
+      "FOUNDRY_TIER_FREE",
+      "FOUNDRY_TIER_PRO",
+      "FOUNDRY_TIER_MAX",
+    ] as const) {
+      setFoundryPlan(GLOBEX, tier);
+      expect(
+        call("POST", `${base(GLOBEX)}/connectors:test`, { config: pg() })
+          .status,
+      ).toBe(200);
+      const c = create(pg(), tier, GLOBEX);
+      ok(call("POST", `${base(GLOBEX)}/connectors/${c.id}:sync`, {}));
+    }
   });
 
   it("seeds Acme with two synced connections", () => {
@@ -7244,6 +7141,32 @@ describe("S3", () => {
     call("POST", `${base(ws)}/connectors:test`, { config });
   const message = (config: unknown) => refusal(test(config)).message;
 
+  it("reads a file of one object whole in a new connection, and as before in an old one", () => {
+    const whole = (r: unknown) =>
+      (r as { connector: { id: string; config: { s3: unknown } } }).connector;
+    const made = whole(
+      ok(
+        call("POST", `${base()}/connectors`, {
+          name: "Exports",
+          config: viaRole(),
+        }),
+      ),
+    );
+    expect(made.config.s3).toMatchObject({ wholeRecords: true });
+    const edit = (extra: object) =>
+      whole(
+        ok(
+          call("PATCH", `${base()}/connectors/${made.id}`, {
+            config: viaRole(extra),
+          }),
+        ),
+      ).config.s3;
+    expect(edit({ wholeRecords: false })).toMatchObject({
+      wholeRecords: false,
+    });
+    expect(edit({})).toMatchObject({ wholeRecords: false });
+  });
+
   it("checks the settings as Prepare does (M1-M10, M19)", () => {
     const M1 = "enter the bucket name, like acme-exports";
     for (const bucket of [
@@ -7376,12 +7299,6 @@ describe("S3", () => {
     expect(message(viaRole({ tables: ["orders", "invoices"] }))).toBe(
       'table "invoices" is not in this folder any more',
     );
-    // Pro gates it like the databases.
-    expect(refusal(test(viaRole(), GLOBEX)).message).toBe(
-      "Amazon S3 connectors need Foundry Pro",
-    );
-    setFoundryPlan(GLOBEX, "FOUNDRY_TIER_MAX");
-    expect(test(viaRole(), GLOBEX).status).toBe(200);
   });
 
   it("lists the folder's tables with formats, files, sizes and previews", () => {
@@ -7433,6 +7350,7 @@ describe("S3", () => {
         prefix: "e2e/",
         region: "eu-west-2",
         tables: [],
+        wholeRecords: true,
         role: { roleArn: role },
       },
     });
@@ -7497,6 +7415,7 @@ describe("S3", () => {
         prefix: "e2e/",
         region: "eu-west-2",
         tables: ["orders", "customers"],
+        wholeRecords: true,
         keys: {
           accessKeyId: "AKIAEXAMPLE",
           secretAccessKey: "",
@@ -7589,6 +7508,7 @@ describe("S3", () => {
       prefix: "e2e/",
       region: "eu-west-2",
       tables: [],
+      wholeRecords: true,
       role: { roleArn: role },
     });
     // Back to keys: the old key is gone, so the secret is needed again.

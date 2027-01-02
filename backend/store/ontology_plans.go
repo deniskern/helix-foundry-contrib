@@ -365,6 +365,17 @@ ORDER BY updated_at, id LIMIT ?`, limit)
 	return scanAll(rows, scanOntologyPlan)
 }
 
+// ListAllowanceHeldPlans returns at most limit plans that hold for their
+// workspace's AI (model.HoldAllowance), by id from after afterID.
+func (s *mysqlDB) ListAllowanceHeldPlans(ctx context.Context, afterID string, limit int) ([]*model.OntologyPlan, error) {
+	rows, err := s.db.QueryContext(ctx, "SELECT "+ontologyPlanColumns+`
+FROM foundry_ontology_plans WHERE state='holding' AND hold_reason=? AND id>? ORDER BY id LIMIT ?`, string(model.HoldAllowance), afterID, limit)
+	if err != nil {
+		return nil, err
+	}
+	return scanAll(rows, scanOntologyPlan)
+}
+
 // expirePlansBatch is how many plans one ExpireOntologyPlans ends at most.
 const expirePlansBatch = 500
 
@@ -438,8 +449,8 @@ func (s *mysqlDB) AdvanceOntologyPlan(ctx context.Context, args model.AdvanceArg
 			return nil, fmt.Errorf("a plan's step names its plan")
 		case !step.Mode.Valid():
 			return nil, fmt.Errorf("unknown plan step mode %q", step.Mode)
-		case step.Counted && args.PerHour < 1:
-			return nil, fmt.Errorf("ontology generations per hour must be positive")
+		case step.Counted && args.PerHour == 0:
+			return nil, fmt.Errorf("ontology generations per hour must be set")
 		case (step.Mode == model.PlanStepExports) != (gen.Input.Revise != nil):
 			return nil, fmt.Errorf("a plan's exports step, and only it, is a revision")
 		}
@@ -521,8 +532,9 @@ FROM foundry_ontology_plans WHERE id=?`, args.PlanID))
 
 // writePlanUpdate writes u over p, which the caller holds locked, moving its
 // revision on. live_key follows the state, and so does the expiry: entering
-// holding (again) sets it HoldingPlanTTL from now, staying proposed keeps
-// it, and any other state clears it.
+// holding (again) sets it HoldingPlanTTL from now, AllowanceHoldTTL for a
+// plan that waits for the workspace's AI; staying proposed keeps it, and any
+// other state clears it.
 func (s *mysqlDB) writePlanUpdate(ctx context.Context, p *model.OntologyPlan, u model.PlanUpdate) error {
 	var liveKey any
 	if u.State.Live() {
@@ -531,7 +543,11 @@ func (s *mysqlDB) writePlanUpdate(ctx context.Context, p *model.OntologyPlan, u 
 	expires := any(p.ExpiresAt)
 	switch u.State {
 	case model.PlanHolding:
-		expires = time.Now().UTC().Add(model.HoldingPlanTTL)
+		ttl := model.HoldingPlanTTL
+		if u.Hold != nil && u.Hold.Reason == model.HoldAllowance {
+			ttl = model.AllowanceHoldTTL
+		}
+		expires = time.Now().UTC().Add(ttl)
 	case model.PlanProposed:
 	default:
 		expires = nil

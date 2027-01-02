@@ -63,14 +63,21 @@ func (s *Service) GetFoundryGeneration(
 }
 
 // generationTaskMessage is what a client that took the wait as a task reads while the
-// generation is live: tasks/get answers with it alone, so it says how many are ahead of a
-// queued one, as queue_ahead would.
+// generation is live: tasks/get answers with it alone, so it says how many of the workspace's
+// own are ahead of a queued one, as queue_ahead would.
 func generationTaskMessage(g *foundryv1.OntologyGeneration) string {
 	message := "Generation " + EnumName(g.GetStatus().String(), "ONTOLOGY_GENERATION_STATUS_")
-	if g.GetStatus() == foundryv1.OntologyGenerationStatus_ONTOLOGY_GENERATION_STATUS_QUEUED && g.QueueAhead != nil {
-		message += fmt.Sprintf(", %d ahead", g.GetQueueAhead())
+	if g.GetStatus() != foundryv1.OntologyGenerationStatus_ONTOLOGY_GENERATION_STATUS_QUEUED || g.QueueAhead == nil {
+		return message
 	}
-	return message
+	switch ahead := g.GetQueueAhead(); ahead {
+	case 0:
+		return message + ", waiting its turn"
+	case 1:
+		return message + ", 1 of your drafts is ahead of it"
+	default:
+		return message + fmt.Sprintf(", %d of your drafts are ahead of it", ahead)
+	}
 }
 
 // generationDraft is what a succeeded generation's result version says of its draft: how the
@@ -143,7 +150,7 @@ func (s *Service) GetFoundryLoad(
 	for _, job := range load.GetJobs() {
 		out.Jobs = append(out.Jobs, FoundryJobOutput{
 			ID: job.GetId(), Kind: job.GetKind(), Status: job.GetStatus(), Phase: job.GetPhase(), Progress: FoundryJobProgress(job.GetProgress()),
-			Error: job.GetError(), USDMicros: job.GetUsdMicros(), CreatedAt: protoTimestamp(job.GetCreatedAt()),
+			Error: job.GetError(), USDMicros: s.cost(job.GetUsdMicros()), CreatedAt: protoTimestamp(job.GetCreatedAt()),
 			StartedAt: protoTimestamp(job.GetStartedAt()), FinishedAt: protoTimestamp(job.GetFinishedAt()), Subgraphs: job.GetSubgraphs(),
 			LastProgressAt: protoTimestamp(job.GetLastProgressAt()),
 		})
@@ -346,10 +353,11 @@ func (s *Service) foundryVersion(workspaceID, ontologyID string, v *foundryv1.On
 	if out.Format == "agent_bundle" {
 		out.draftStatus, _ = definition["status"].(string)
 		if usage, ok := definition["usage"].(map[string]any); ok {
-			if usd, ok := usage["usd"].(float64); ok && usd != 0 {
+			if usd, ok := usage["usd"].(float64); ok && usd != 0 && s.ShowsCosts {
 				out.draftUSD = &usd
 			}
 		}
+		s.withoutUsage(definition)
 		view, _ := definition["draft"].(map[string]any)
 		draft, _ := view["draft"].(map[string]any)
 		delete(definition, "draft")
@@ -400,7 +408,7 @@ func (s *Service) FoundryLoad(workspaceID, ontologyID string, load *foundryv1.Fo
 	out := FoundryLoadOutput{
 		ID: load.GetId(), URL: s.FoundryLink(workspaceID, "ontology", ontologyID, "loads", load.GetId()), VersionID: load.GetVersionId(), Version: load.GetVersion(), Status: load.GetStatus(), Current: load.GetCurrent(),
 		Origin: load.GetOrigin(), CreatedAt: protoTimestamp(load.GetCreatedAt()), FinishedAt: protoTimestamp(load.GetFinishedAt()),
-		USDMicros: load.GetUsdMicros(), IngestViolations: load.IngestViolations, Unread: foundryLoadUnread(load.GetUnread()),
+		USDMicros: s.cost(load.GetUsdMicros()), IngestViolations: load.IngestViolations, Unread: foundryLoadUnread(load.GetUnread()),
 		Continuable: load.GetContinuable(),
 	}
 	if load.GetCurrent() {
@@ -492,7 +500,7 @@ func (s *Service) FoundryGeneration(workspaceID, ontologyID string, gen *foundry
 			ParentVersionID: revision.GetParentVersionId(), DryRun: revision.GetDryRun(), Split: revision.GetSplit(), ResultWithheld: revision.GetResultWithheld(),
 		}
 		if revision.GetResultJson() != "" {
-			out.Revision.Result = UntrustedJSON(revision.GetResultJson())
+			out.Revision.Result = s.withoutUsage(UntrustedJSON(revision.GetResultJson()))
 		}
 	}
 	if p := gen.GetPropose(); p != nil {

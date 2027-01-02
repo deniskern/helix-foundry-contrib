@@ -18,7 +18,6 @@ import type {
   DatabricksConnectorConfig,
   DatabuddyConnectorConfig,
   DealhubConnectorConfig,
-  DocumentSetConnector,
   EventSourceCapacity,
   EventSourceField,
   EventsConnectorConfig,
@@ -218,7 +217,7 @@ export const sharepointConfig = (c: Connector) =>
  * gatewaySettings("https://ingest.helix-db.com/", "conn_1");
  * // {
  * //   config: '{\n  "foundry": {\n    "url": "https://ingest.helix-db.com",\n    "connection": "conn_1"\n  }\n}',
- * //   secrets: "SP_MCP_FOUNDRY_TOKEN=<send token>",
+ * //   secrets: "SP_MCP_FOUNDRY_TOKEN=<API key>",
  * //   host: "ingest.helix-db.com",
  * // }
  * ```
@@ -229,7 +228,7 @@ export const gatewaySettings = (url: string, connectorId: string) => ({
     null,
     2,
   ),
-  secrets: "SP_MCP_FOUNDRY_TOKEN=<send token>",
+  secrets: "SP_MCP_FOUNDRY_TOKEN=<API key>",
   host: url.replace(/^[a-z]+:\/\//i, "").replace(/[/?#].*$/, ""),
 });
 /** The kinds that share the database form and config (host, port, password). */
@@ -911,13 +910,13 @@ export const cancelledNote = (
  * A sync's Recent syncs details: a cancelled one says what it kept (an
  * earlier attempt's error is in its details; one that never ran only
  * that), a failed or waiting one why its last attempt failed, any other
- * how long it took, its attempts and whether its source left periods unread
+ * how long it took, its attempts and whether its source left data unread
  * (its details list them); "—" for none.
  *
  * @example
  * syncSummary({ id: "s", status: "CONNECTOR_SYNC_STATUS_CANCELLED", startedAt: "2026-12-01T10:00:00Z" }); // "Tables it finished keep their new data"
  * syncSummary({ id: "s", error: "bad key" }); // "bad key"
- * syncSummary({ id: "s", status: "CONNECTOR_SYNC_STATUS_SUCCEEDED", error: "orders: …" }); // "Some periods not read"
+ * syncSummary({ id: "s", status: "CONNECTOR_SYNC_STATUS_SUCCEEDED", error: "orders: …" }); // "Some data not read"
  */
 export function syncSummary(s: ConnectorSync) {
   const cancelled = cancelledNote(s),
@@ -929,7 +928,7 @@ export function syncSummary(s: ConnectorSync) {
       cancelled,
       s.finishedAt && `Took ${syncDuration(s)}`,
       (s.attempts || 0) > 1 && `${s.attempts} attempts`,
-      succeeded && s.error && "Some periods not read",
+      succeeded && s.error && "Some data not read",
     ]
       .filter(Boolean)
       .join(" · ") || "—"
@@ -1203,8 +1202,8 @@ export const rowTotal = (c: Connector) =>
 /**
  * An event source's settings as the WFE returns them (an API source's
  * `events` or a Clay source's `clay`): its description, text field, a Clay
- * source's key column, and the fields its pieces have carried, each with
- * the JSON type it keeps. Empty for any other kind, or a config the WFE
+ * source's key column, an API source's id field, and the fields its pieces
+ * have carried, each with the JSON type it keeps. Empty for any other kind, or a config the WFE
  * left out.
  *
  * @example
@@ -1213,7 +1212,9 @@ export const rowTotal = (c: Connector) =>
  * eventsConfig({ id: "c", kind: "clay", config: { clay: { keyColumn: "Domain" } } });
  * // { keyColumn: "Domain" }
  */
-export const eventsConfig = (c: Connector): ClayConnectorConfig =>
+export const eventsConfig = (
+  c: Connector,
+): EventsConnectorConfig & ClayConnectorConfig =>
   (c.config &&
     (("events" in c.config && c.config.events) ||
       ("clay" in c.config && c.config.clay))) ||
@@ -1277,12 +1278,12 @@ export function eventSourceState(
 export function eventSourceLine(s: EventSourceState, now = Date.now()) {
   switch (s.type) {
     case "empty":
-      return "Waiting for its first pieces";
+      return "Waiting for its first records";
     case "received":
-      return `${plural(s.pieces, "piece")} received; its first sync is about a minute away`;
+      return `${plural(s.pieces, "record")} received; its first sync is about a minute away`;
     case "synced":
       return [
-        plural(s.rows, "piece"),
+        plural(s.rows, "record"),
         s.syncedAt && `synced ${formatRelative(s.syncedAt, now)}`,
         s.arriving > 0 && `${formatNumber(s.arriving)} more arriving`,
       ]
@@ -1342,23 +1343,18 @@ export function eventCapacity(
   return {
     percent,
     warn: percent >= EVENT_CAPACITY_WARNING,
-    text: `${percent}% full: ${formatNumber(rows)} of ${formatNumber(maxRows)} pieces, ${size(bytes)} of ${size(maxBytes)} ${SIZE_UNITS[unit]}`,
+    text: `${percent}% full: ${formatNumber(rows)} of ${formatNumber(maxRows)} records, ${size(bytes)} of ${size(maxBytes)} ${SIZE_UNITS[unit]}`,
   };
 }
 
 // ---------------------------------------------------------------- API sources' documents
 
 /**
- * The most pieces an API source's set keeps as documents, and the most (µ$)
- * work no person started may spend extracting them in a UTC month:
- * foundry.events' max_extracted and max_system_usd_per_source_month, the
- * same on every plan. A set says its own (its connector's maxDocuments and
- * maxMonthSystemUsdMicros); these stand in before a source has one.
+ * The most pieces an API source's set keeps as documents (foundry.events'
+ * max_extracted), the same on every plan. A set says its own (its
+ * connector's maxDocuments); this stands in before a source has one.
  */
-export const EVENT_SET_DEFAULTS = {
-  maxDocuments: 500,
-  maxMonthUsdMicros: 5_000_000,
-} as const;
+export const EVENT_SET_DOCUMENTS = 500;
 
 /**
  * An API source's own set (stream `pieces`): its newest pieces as Markdown
@@ -1402,11 +1398,31 @@ const PIECE_COLUMNS = ["id", "received_at", "occurred_at"];
 const MAX_FIELD_NAME_BYTES = 64;
 
 /**
+ * Why `name` can't be a field of a record, or undefined when it can,
+ * checked as the WFE checks it (events.ValidFieldName): 1 to 64 bytes of
+ * UTF-8, no control character or backtick, and not a column every record
+ * has (id, received_at, occurred_at).
+ *
+ * @example
+ * fieldNameProblem("a`b"); // "A field’s name has no backticks."
+ */
+export function fieldNameProblem(name: string): string | undefined {
+  const size = utf8.encode(name).length;
+  if (size < 1 || size > MAX_FIELD_NAME_BYTES)
+    return `A field’s name is 1 to ${MAX_FIELD_NAME_BYTES} bytes; this one is ${size}.`;
+  // Go's unicode.IsControl: C0, DEL and C1.
+  if (/\p{Cc}/u.test(name)) return "A field’s name has no control characters.";
+  if (name.includes("`")) return "A field’s name has no backticks.";
+  return PIECE_COLUMNS.includes(name)
+    ? `${name} is a column of every record, not a field of its data.`
+    : undefined;
+}
+
+/**
  * Why `name` can't be an API source's text field, or undefined when it can,
- * checked as the WFE checks it (events.ValidFieldName, then
- * Schema.WithText): 1 to 64 bytes of UTF-8, no control character or
- * backtick, not a column every piece has (id, received_at, occurred_at),
- * and not a field `fields` hold as anything but a string or null. A field
+ * checked as the WFE checks it: a field's name (fieldNameProblem), and
+ * (Schema.WithText) not one `fields` hold as anything but a string or null.
+ * A field
  * no piece has carried yet is one, which it then locks as a string. The WFE
  * alone refuses a new field past the 200 a source may have. "" is no name:
  * choosing none clears the text field, and is never checked.
@@ -1419,15 +1435,9 @@ export function textFieldProblem(
   name: string,
   fields: readonly EventSourceField[] = [],
 ): string | undefined {
-  const size = utf8.encode(name).length,
-    held = fields.find((f) => f.name === name)?.type;
-  if (size < 1 || size > MAX_FIELD_NAME_BYTES)
-    return `A field’s name is 1 to ${MAX_FIELD_NAME_BYTES} bytes; this one is ${size}.`;
-  // Go's unicode.IsControl: C0, DEL and C1.
-  if (/\p{Cc}/u.test(name)) return "A field’s name has no control characters.";
-  if (name.includes("`")) return "A field’s name has no backticks.";
-  if (PIECE_COLUMNS.includes(name))
-    return `${name} is a column of every piece, not a field of its data.`;
+  const held = fields.find((f) => f.name === name)?.type,
+    problem = fieldNameProblem(name);
+  if (problem) return problem;
   return held && held !== "string" && held !== "null"
     ? `A text field holds strings; this API source holds ${name} as ${/^[aeiou]/.test(held) ? "an" : "a"} ${held}.`
     : undefined;
@@ -1436,107 +1446,39 @@ export function textFieldProblem(
 /**
  * What saving `next` as an API source's text field does, as its confirm
  * says it, `held` being the one it has: setting or changing it re-reads the
- * newest pieces its set keeps, and extracting them comes out of the set's
- * allowance for the month; clearing it removes their documents at its next
- * sync. Either names `readers`, the ontologies that read its set. `set` is
- * its own (piecesSet), whose numbers win over EVENT_SET_DEFAULTS. The
- * re-read is a sync a person started, which writes its documents even while
- * the set is paused (setSpend's `paused` at `now`); extracting them then
- * waits for the 1st of next month, or for a load a person starts, and until
- * then the graph keeps what it read from the old field's text.
+ * newest pieces its set keeps, which extracts them again; clearing it
+ * removes their documents at its next sync. Either names `readers`, the
+ * ontologies that read its set. `set` is its own (piecesSet), whose number
+ * wins over EVENT_SET_DOCUMENTS. The re-read is a sync a person started,
+ * which writes its documents even while the set is paused; the graph then
+ * keeps what it read from the old field's text until extracting goes on.
  *
  * @example
  * textFieldConfirm("", "reply", undefined, ["Support"]).text;
- * // "Foundry re-reads this API source’s newest 500 pieces. Extracting them comes out of its $5 for the month. Support reads them."
+ * // "Foundry re-reads this API source’s newest 500 records and extracts them again. Support reads them."
  */
 export function textFieldConfirm(
   held: string,
   next: string,
   set: FoundryDocumentSet | undefined,
   readers: readonly string[],
-  now = Date.now(),
 ): { title: string; text: string; action: string } {
-  const max = formatNumber(
-      set?.connector?.maxDocuments || EVENT_SET_DEFAULTS.maxDocuments,
-    ),
-    micros = Number(
-      set?.connector?.maxMonthSystemUsdMicros ||
-        EVENT_SET_DEFAULTS.maxMonthUsdMicros,
-    ),
-    usd = Number.isInteger(micros / 1e6)
-      ? `$${micros / 1e6}`
-      : `$${(micros / 1e6).toFixed(2)}`,
-    spend = setSpend(set?.connector, now),
+  const max = formatNumber(set?.connector?.maxDocuments || EVENT_SET_DOCUMENTS),
     read = readers.length
       ? ` ${new Intl.ListFormat("en", { style: "long", type: "conjunction" }).format(readers)} ${readers.length === 1 ? "reads" : "read"} them.`
       : "";
   if (!next)
     return {
       title: `Stop using ${held} as the text field?`,
-      text: `Foundry removes this API source’s pieces as documents at its next sync.${read}`,
+      text: `Foundry removes this API source’s records as documents at its next sync.${read}`,
       action: "Clear text field",
     };
   return {
     title: `Use ${next} as the text field?`,
-    text:
-      spend?.level === "paused"
-        ? `Foundry re-reads this API source’s newest ${max} pieces. Its extraction is paused until ${spend.until}, so ontologies read the new text from then, or from a load a person starts.${read}`
-        : `Foundry re-reads this API source’s newest ${max} pieces. Extracting them comes out of its ${usd} for the month.${read}`,
+    text: set?.connector?.paused
+      ? `Foundry re-reads this API source’s newest ${max} records. Extracting them is paused, so ontologies read the new text once it goes on.${read}`
+      : `Foundry re-reads this API source’s newest ${max} records and extracts them again.${read}`,
     action: "Save text field",
-  };
-}
-
-/**
- * A set's spend against its allowance this UTC month: `text` says how much
- * of how much; `warn` from 80% (EVENT_CAPACITY_WARNING); `paused` while the
- * WFE says the set is (its `paused`: it holds documents, and its allowance,
- * the workspace's for all its API sources, or the month's share for work no
- * person started is spent), when its syncs write no documents `until` the
- * 1st of next month (UTC), as "November 1".
- */
-export type SetSpend =
-  | { level: "room" | "warn"; text: string }
-  | { level: "paused"; text: string; until: string };
-
-/**
- * What work no person started has spent extracting a set's documents this
- * UTC month, of its allowance: "$1.20 of $5.00 this month". Undefined for a
- * set without an allowance (only an API source's has one). Cents are
- * rounded down, so it never says more was spent than was. A set may be
- * paused with some of its own allowance left (the workspace's is spent), and
- * not paused with none left (it holds no documents, so a sync writes them).
- *
- * @example
- * setSpend({ monthSystemUsdMicros: "1200000", maxMonthSystemUsdMicros: "5000000" });
- * // { level: "room", text: "$1.20 of $5.00 this month" }
- */
-export function setSpend(
-  c: DocumentSetConnector | null | undefined,
-  now = Date.now(),
-): SetSpend | undefined {
-  const spent = Math.max(0, Number(c?.monthSystemUsdMicros) || 0),
-    max = Number(c?.maxMonthSystemUsdMicros || 0);
-  if (!(max > 0)) return undefined;
-  const usd = (micros: number) =>
-      `$${(Math.floor(micros / 10_000) / 100).toFixed(2)}`,
-    text = `${usd(spent)} of ${usd(max)} this month`;
-  if (c?.paused) {
-    const at = new Date(now);
-    return {
-      level: "paused",
-      text,
-      until: new Date(
-        Date.UTC(at.getUTCFullYear(), at.getUTCMonth() + 1, 1),
-      ).toLocaleDateString("en-US", {
-        month: "long",
-        day: "numeric",
-        timeZone: "UTC",
-      }),
-    };
-  }
-  return {
-    level: spent * 100 >= max * EVENT_CAPACITY_WARNING ? "warn" : "room",
-    text,
   };
 }
 
@@ -1864,7 +1806,7 @@ export const CATALOG: readonly CatalogEntry[] = [
   [
     "events",
     "API source",
-    "Send pieces of data from your agent, over the Helix MCP. Foundry keeps every piece.",
+    "Push records from your agent, over the Helix MCP.",
     "agent",
   ],
 ].flatMap(([kind, title, description, group]): CatalogEntry[] => {
@@ -1968,28 +1910,24 @@ export const CATALOG_GROUPS: readonly {
 export const catalogTitle = (slug: string) => catalogEntry(slug)?.title;
 
 /**
- * What a kind reads, as its tile says it. An API source takes pieces over
+ * What a kind reads, as its tile says it. An API source takes records over
  * HTTP too where the stamp has an events URL (`overHttp`).
  *
  * @example
  * catalogDescription(CATALOG.find((e) => e.kind === "events")!, true);
- * // "Send pieces of data from your app or agent, over HTTP or the Helix MCP. Foundry keeps every piece."
+ * // "Push JSON from your own app into Foundry, over HTTP."
  */
 export const catalogDescription = (entry: CatalogEntry, overHttp: boolean) =>
   // events-only: a Clay source's tile says Clay sends it, never HTTP.
   entry.kind === "events" && overHttp
-    ? "Send pieces of data from your app or agent, over HTTP or the Helix MCP. Foundry keeps every piece."
+    ? "Push JSON from your own app into Foundry, over HTTP."
     : entry.description;
-
-/** A kind the workspace may add: its catalog entry, and whether its plan includes it. */
-export type Addable = CatalogEntry & { available: boolean };
 
 /**
  * The kinds the WFE offers (`offered`, its connector kinds: a local build's
- * query drops API sources), in the catalog's order, with whether the
- * workspace's plan includes each (`available: false` opens the Pro gate).
+ * query drops API sources), in the catalog's order.
  * A hosted database is offered while either of its engines is, as the
- * first of them offered, and available while either is. SharePoint Server
+ * first of them offered. SharePoint Server
  * needs the stamp's foundry-events door (`gateway`), and Clay a build that
  * offers it (`clay`, deployment.ts CLAY); a kind the catalog
  * doesn't hold is left out. `category` keeps one
@@ -1998,10 +1936,10 @@ export type Addable = CatalogEntry & { available: boolean };
  *
  * @example
  * addableKinds(
- *   [{ kind: "stripe" }, { kind: "snowflake", available: false }, { kind: "sharepoint_server" }],
+ *   [{ kind: "stripe" }, { kind: "snowflake" }, { kind: "sharepoint_server" }],
  *   { gateway: false },
- * ).map((k) => [k.kind, k.available]);
- * // [["snowflake", false], ["stripe", true]]
+ * ).map((k) => k.kind);
+ * // ["snowflake", "stripe"]
  * addableKinds([{ kind: "mysql" }], { gateway: false }).map(catalogSlug);
  * // ["mysql", "rds", "cloudsql", "azure", "planetscale"]
  * addableKinds([{ kind: "events" }, { kind: "clay" }], { gateway: true, overHttp: true, clay: true }).map(catalogSlug);
@@ -2010,7 +1948,7 @@ export type Addable = CatalogEntry & { available: boolean };
  * // ["events"]
  */
 export function addableKinds(
-  offered: readonly { kind: string; available?: boolean }[],
+  offered: readonly { kind: string }[],
   {
     gateway,
     category,
@@ -2024,15 +1962,14 @@ export function addableKinds(
     overHttp?: boolean;
     clay?: boolean;
   },
-): Addable[] {
-  const kinds = new Map(offered.map((k) => [k.kind, k])),
+): CatalogEntry[] {
+  const kinds = new Set(offered.map((k) => k.kind)),
     wanted = term.trim().toLowerCase();
-  return CATALOG.flatMap((entry): Addable[] => {
-    const engines = (
+  return CATALOG.flatMap((entry): CatalogEntry[] => {
+    const kind = (
       entry.provider ? DATABASE_PROVIDERS[entry.provider].kinds : [entry.kind]
-    ).flatMap((kind) => kinds.get(kind) ?? []);
-    const first = engines[0];
-    if (!first || (isGatewaySource(entry.kind) && !gateway)) return [];
+    ).find((k) => kinds.has(k));
+    if (!kind || (isGatewaySource(entry.kind) && !gateway)) return [];
     if (entry.kind === "clay" && !clay) return [];
     if (category && connectorCategory(entry.kind) !== category) return [];
     if (
@@ -2042,13 +1979,7 @@ export function addableKinds(
         .includes(wanted)
     )
       return [];
-    return [
-      {
-        ...entry,
-        kind: first.kind as ConnectorKindName,
-        available: engines.some((k) => k.available !== false),
-      },
-    ];
+    return [{ ...entry, kind }];
   });
 }
 
@@ -2076,7 +2007,7 @@ const FEATURED = [
  *   .map(catalogSlug);
  * // ["stripe", "snowflake"]
  */
-export function featuredFirst(kinds: readonly Addable[]) {
+export function featuredFirst(kinds: readonly CatalogEntry[]) {
   const featured = FEATURED.flatMap(
     (slug) => kinds.find((k) => catalogSlug(k) === slug) ?? [],
   );
@@ -2092,7 +2023,7 @@ export function featuredFirst(kinds: readonly Addable[]) {
  *   .map((g) => [g.label, g.kinds.map((k) => k.kind)]);
  * // [["Applications", ["stripe"]], ["From your agent", ["events"]]]
  */
-export function catalogGroups(kinds: readonly Addable[]) {
+export function catalogGroups(kinds: readonly CatalogEntry[]) {
   return CATALOG_GROUPS.map(({ group, label }) => ({
     group,
     label,
@@ -2594,7 +2525,7 @@ export type ConnectionForm =
       schema: string;
       tls: "verify" | "disable";
       ca: string;
-      // "TABLE COLUMN", one per line; SQL Server only.
+      // "TABLE COLUMN", one per line.
       cursorColumns: string;
       // Change data capture; PostgreSQL and MySQL only (cdcMethod).
       cdc: boolean;
@@ -2642,6 +2573,9 @@ export type ConnectionForm =
       secretAccessKey: string;
       // Blank for AWS; an S3-compatible store's HTTPS origin otherwise.
       endpoint: string;
+      // How the stored connection reads a JSON file that is one object, so
+      // an edit's test reads it as its syncs do; absent in a new one.
+      wholeRecords?: boolean;
     }
   | {
       kind: "snowflake";
@@ -3621,6 +3555,9 @@ export function formFromConfig(
         roleArn: ("role" in s && s.role?.roleArn) || "",
         accessKeyId: keys?.accessKeyId || "",
         endpoint: keys?.endpoint || "",
+        ...(s.wholeRecords === undefined
+          ? {}
+          : { wholeRecords: s.wholeRecords }),
       };
     }
     case "paypal":
@@ -3790,11 +3727,11 @@ export function databuddyWebsites(text: string): string[] {
 }
 
 /**
- * The cursor columns a Snowflake, Oracle, Databricks, SAP HANA, SQL Server or
- * ClickHouse form names, or a MongoDB form's cursor fields: a line per table
+ * The cursor columns a Snowflake, Oracle, Databricks, SAP HANA, PostgreSQL,
+ * MySQL, SQL Server or ClickHouse form names, or a MongoDB form's cursor fields: a line per table
  * (Snowflake's, Oracle's and SAP HANA's SCHEMA.TABLE, Databricks'
- * CATALOG.SCHEMA.TABLE, SQL Server's table in the schema, ClickHouse's
- * DATABASE.TABLE, MongoDB's DATABASE.COLLECTION, BigQuery's DATASET.TABLE or
+ * CATALOG.SCHEMA.TABLE, PostgreSQL's, MySQL's and SQL Server's table alone,
+ * ClickHouse's DATABASE.TABLE, MongoDB's DATABASE.COLLECTION, BigQuery's DATASET.TABLE or
  * PROJECT:DATASET.TABLE) and then the column, apart by spaces, a colon or an
  * equals sign; the table's name may hold spaces and colons, the column's
  * none. A line without both is left out; the WFE checks the rest.
@@ -4072,6 +4009,12 @@ export const AMAZON_OPTIONAL_TABLES = [
     "Seller performance",
     "Order defect, late shipment and cancellation rates, A-to-z claims and chargebacks",
     "snapshot",
+  ],
+  [
+    "vat_transactions",
+    "VAT transactions",
+    "Each movement's tax country, VAT rate and invoice number, for all your stores in Europe, the UK, Saudi Arabia and the UAE, whichever marketplaces you choose",
+    "dated",
   ],
 ] as const;
 
@@ -4427,8 +4370,7 @@ export function toConfig(
     case "postgres":
     case "mysql":
     case "sqlserver": {
-      const cursorColumns =
-        form.kind === "sqlserver" ? parseCursorColumns(form.cursorColumns) : {};
+      const cursorColumns = parseCursorColumns(form.cursorColumns);
       const db: DatabaseConnectorConfig = {
         host: form.host.trim(),
         port: Number(form.port) || 0,
@@ -4686,6 +4628,9 @@ export function toConfig(
         ...(prefix ? { prefix } : {}),
         ...(region ? { region } : {}),
         ...(tables.length ? { tables } : {}),
+        ...(form.wholeRecords === undefined
+          ? {}
+          : { wholeRecords: form.wholeRecords }),
         ...(form.access === "role"
           ? { role: { roleArn: form.roleArn.trim() } }
           : {

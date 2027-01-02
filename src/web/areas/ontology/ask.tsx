@@ -34,7 +34,7 @@ import {
   CircleStop,
   X,
 } from "lucide-react";
-import { FOUNDER, SELF_HOSTED } from "../../../shared/deployment";
+import { FOUNDER, SELF_HOSTED, SHOWS_COST } from "../../../shared/deployment";
 import type { EntityRef } from "../../../shared/foundry-read";
 import type {
   AskQuestionRequest,
@@ -163,6 +163,7 @@ import {
   POLL_MS,
   askQuestion,
   cancelQuestion,
+  moreQuestions,
   ontologyQueries,
   questionEvents,
   questionQueries,
@@ -175,7 +176,7 @@ import {
   SourceCards,
   type CitedSource,
 } from "./ask-sources";
-import { AskThreads } from "./ask-threads";
+import { AskThreads, ShowMore } from "./ask-threads";
 import { AskVisual } from "./ask-visual";
 import { drawable, placeVisuals, visualPlan } from "./ask-visuals";
 import { PinVisual } from "../dashboards/pin-visual";
@@ -184,6 +185,7 @@ import { useSources } from "./sources";
 import { Ticked } from "./reload";
 import { scopeReloadNotes } from "./reload-model";
 import { recordQuestionAsked } from "../../shell/star-prompt";
+import { PlanEnded, usePlanEnded } from "../workspace/plan-ended";
 import { useAreaAccess, ViewOnly } from "../workspace/roles-access";
 
 // /ask/:ontologyId: questions about a load, answered by the
@@ -441,7 +443,8 @@ export function AskPage() {
   // A choice the load's version can't take (another load was chosen since)
   // is no choice.
   const chosen = offered(picked, scope),
-    preset = useSubgraphPreset(scope);
+    preset = useSubgraphPreset(scope),
+    ended = usePlanEnded();
   const choice = chosen ?? preset ?? AUTO;
   const suggestions = useMemo(
     () => askSuggestions(version, scope.options.length ? choice : undefined),
@@ -561,7 +564,7 @@ export function AskPage() {
               validAt={(!grantee && asOf) || undefined}
             />
           ) : (
-            <h1 className="ak-hello">
+            <h1 className={ended ? "hf-sr-only" : "ak-hello"}>
               What do you want to know about {ontologyName(ontology)}?
             </h1>
           )}
@@ -713,7 +716,8 @@ export function ThreadView({
   const { id: ws } = useWorkspace(),
     { id: o } = useOntology(),
     [params] = useSearchParams();
-  const list = useQuery(questionQueries.list(ws, o, thread));
+  const qc = useQueryClient(),
+    list = useQuery(questionQueries.list(ws, o, thread));
   const questions = threadsOf(list.data?.questions || [])[0]?.questions || [];
   const first = questions[0],
     last = questions[questions.length - 1];
@@ -850,6 +854,17 @@ export function ThreadView({
           }}
         >
           {notice}
+          {list.data?.nextPageToken && (
+            <ShowMore
+              read={() => {
+                // What it adds goes above: the end isn't followed to.
+                stick.current = false;
+                return moreQuestions(qc, ws, o, thread);
+              }}
+            >
+              Show earlier questions
+            </ShowMore>
+          )}
           {questions.map((q) => (
             <QuestionCard
               key={q.id}
@@ -1052,7 +1067,7 @@ function traceOf(
       return {
         phase: "waiting",
         headline: "Waiting for this month’s questions budget",
-        note: `${formatUsd(budget?.spentUsdMicros || 0)} of ${formatUsd(budget?.monthlyUsdMicros || 0)} is spent. It runs once the month can hold what a question may spend, or cancel it.`,
+        note: `${SHOWS_COST ? `${formatUsd(budget?.spentUsdMicros || 0)} of ${formatUsd(budget?.monthlyUsdMicros || 0)} is spent. ` : ""}It runs once the month can hold what a question may spend, or cancel it.`,
       };
     case "held":
       return {
@@ -1336,7 +1351,7 @@ export function QuestionCard({
         queryKey: [ws, "ontology", o, "questions"],
       });
     } catch (e) {
-      notify(errorText(e), true);
+      notify(errorText(e), e);
     } finally {
       setCancelling(false);
     }
@@ -2010,7 +2025,9 @@ function Answer({
   // Where it read (ScopeRow), after its text and visuals.
   where?: ReactNode;
 }) {
-  const result = view.result;
+  const result = view.result,
+    // Founder's chat read its person's Gmail: no answer of it is pinned.
+    closed = !!useTurnTrace()?.closed;
   const { blocks, sources } = answerView(
     result.answer.blocks,
     result.citations,
@@ -2095,12 +2112,16 @@ function Answer({
                 naming={naming}
                 onShowQuery={() => showStep(visual.evidence_id)}
                 actions={
-                  <PinVisual
-                    ontologyId={ctx.ontologyId}
-                    questionId={q.id}
-                    evidenceId={visual.evidence_id}
-                    title={visualPlan(d.output, d.query, visual, naming).title}
-                  />
+                  !closed && (
+                    <PinVisual
+                      ontologyId={ctx.ontologyId}
+                      questionId={q.id}
+                      evidenceId={visual.evidence_id}
+                      title={
+                        visualPlan(d.output, d.query, visual, naming).title
+                      }
+                    />
+                  )
                 }
               />
             );
@@ -2252,13 +2273,13 @@ function useAsker(): Asker {
  * too, so its refusal shows here.
  */
 // The composer where the user's role may ask: at View in the Analyst
-// (Settings › Roles) the page reads, and says why it asks nothing.
+// (Settings › Roles) the page reads, and says why it asks nothing. So it
+// does once the workspace's plan has ended.
 function Composer(props: Parameters<typeof AskComposer>[0]) {
-  return useAreaAccess("analyst") === "edit" ? (
-    <AskComposer {...props} />
-  ) : (
-    <ViewOnly area="analyst" />
-  );
+  const access = useAreaAccess("analyst"),
+    ended = usePlanEnded();
+  if (access !== "edit") return <ViewOnly area="analyst" />;
+  return ended ? <PlanEnded why={ended} /> : <AskComposer {...props} />;
 }
 
 function AskComposer({

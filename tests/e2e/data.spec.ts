@@ -20,7 +20,7 @@ import {
 
 // The Data area: connecting each kind of source with its credential form,
 // syncs and their status, synced tables with their keys, and the WFE's
-// refusals (bad credentials, Foundry Pro, a sync already running). A
+// refusals (bad credentials, Foundry Max, a sync already running). A
 // credential typed into a form never comes back from the BFF.
 
 // A sync runs about 2.5 s in the mock, and the page polls every 1.5 s.
@@ -1731,14 +1731,16 @@ test("connects SharePoint Server, whose Helix Gateway pushes its documents", asy
   ).toContainText('"url": "https://ingest.dev.helix-db.com"');
   await expect(
     setup.getByRole("figure", { name: "Gateway secrets.env" }),
-  ).toContainText("SP_MCP_FOUNDRY_TOKEN=<send token>");
-  await setup.getByRole("button", { name: "Create a send token" }).click();
-  await expect(setup.getByLabel(/Copy it now/)).toHaveValue(/^hx_ev_/);
-  await expect(setup.getByLabel("New send token")).toContainText(
+  ).toContainText("SP_MCP_FOUNDRY_TOKEN=<API key>");
+  await setup.getByRole("button", { name: "Create an API key" }).click();
+  await expect(setup.getByLabel(/Copy your API key now/)).toHaveValue(
+    /^hx_ev_/,
+  );
+  await expect(setup.getByLabel("New API key")).toContainText(
     "SP_MCP_FOUNDRY_TOKEN",
   );
   await setup
-    .getByLabel("New send token")
+    .getByLabel("New API key")
     .getByRole("button", { name: "Done" })
     .click();
   await addData(page).getByRole("button", { name: "Done" }).click();
@@ -2827,7 +2829,9 @@ test("connects Microsoft Ads without returning its delegated credential", async 
   ] as const;
   for (const [label, value] of secrets)
     await form.getByLabel(label, { exact: true }).fill(value);
-  await expect(form).toContainText("A refresh token lasts about 90 days");
+  await expect(form).toContainText(
+    "Foundry renews the refresh token at every sync",
+  );
   const refresh = form.getByLabel("Refresh token", { exact: true });
   await refresh.fill("msads-expired");
   await form.getByRole("button", { name: "Test connection" }).click();
@@ -3006,12 +3010,30 @@ test("connects an Amazon seller with a private app's credentials, keeping the pa
     SYNCED,
   );
   // Amazon cancelled a report: the sync succeeds and says for which days.
-  await page.getByText("Some periods not read").click();
+  await page.getByText("Some data not read").click();
   const details = page.getByRole("dialog", { name: "Sync details" });
-  await expect(details).toContainText("Periods not read");
+  await expect(details).toContainText("Not read");
   await expect(details).toContainText(
     "fba_returns: Amazon cancelled the report, as it does when it has no data (2026-11-02 to 2026-12-01)",
   );
+  await page.keyboard.press("Escape");
+  await expect(details).toHaveCount(0);
+  // An edit takes new secrets of the same app, never another region or app.
+  await page.getByRole("button", { name: "Connection actions" }).click();
+  await page.getByRole("menuitem", { name: "Edit connection" }).click();
+  const edit = page.getByRole("dialog", {
+    name: "Edit Amazon Seller Central (EU)",
+  });
+  await expect(edit.getByRole("combobox", { name: "Region" })).toBeDisabled();
+  await expect(
+    edit.getByLabel("LWA client identifier", { exact: true }),
+  ).toHaveAttribute("readonly");
+  await expect(edit).toContainText(
+    "For another seller, region or app, make a new connection",
+  );
+  await expect(
+    edit.getByLabel("LWA client secret", { exact: true }),
+  ).toBeEnabled();
   for (const body of bodies) {
     expect(body).not.toContain("e2eAmazonSecret");
     expect(body).not.toContain("nodataE2eAmazonToken");
@@ -3270,7 +3292,7 @@ test("connects a hosted database from its tile, with its service's guide", async
   );
 });
 
-test("offers databases once the workspace upgrades to Foundry Pro", async ({
+test("offers a new workspace every source, databases included", async ({
   page,
 }) => {
   await signInToNewWorkspace(page);
@@ -3281,105 +3303,12 @@ test("offers databases once the workspace upgrades to Foundry Pro", async ({
     page.getByRole("heading", { name: "No connectors yet" }),
   ).toBeVisible();
   await openOnboardingPicker(page);
-  const postgres = addData(page).getByRole("button", {
-    name: "PostgreSQL",
-    exact: true,
-  });
-  await expect(postgres).toHaveAccessibleDescription(/Needs Foundry Pro/);
-  await expect(
-    addData(page).getByRole("button", { name: "Amazon S3", exact: true }),
-  ).toHaveAccessibleDescription(/Needs Foundry Pro/);
-  // A hosted database's tile is gated as its engine is.
-  await expect(
-    addData(page).getByRole("button", { name: "Supabase", exact: true }),
-  ).toHaveAccessibleDescription(/Needs Foundry Pro/);
-  await postgres.click();
-  const gate = addData(page).getByRole("note");
-  await expect(gate).toContainText("PostgreSQL connections need Foundry Pro");
-  await expect(gate).toContainText(
-    "Pro adds database, warehouse and storage connections to Globex",
-  );
-  await expect(
-    gate.getByRole("link", { name: "Upgrade to Pro" }),
-  ).toHaveAttribute("href", "/settings/billing");
-
-  // The WFE holds the gate whatever the page shows.
-  const ws = (await (await page.request.get("/papi/v1/workspaces")).json())
-    .workspaces[0].id;
-  const refused = await page.request.post(
-    `/papi/v1/workspaces/${ws}/foundry/connectors`,
-    {
-      data: {
-        name: "Shop",
-        config: {
-          postgres: {
-            host: "db.example.com",
-            database: "shop",
-            user: "ro",
-            password: "pw",
-          },
-        },
-      },
-      headers: {
-        origin: new URL(page.url()).origin,
-        "x-helix-csrf": await csrfToken(page),
-      },
-    },
-  );
-  expect(refused.status()).toBe(400);
-  expect(await refused.json()).toMatchObject({
-    message: "PostgreSQL connectors need Foundry Pro",
-    details: [expect.objectContaining({ reason: "FOUNDRY_PRO_REQUIRED" })],
-  });
-
-  // The gate leads to Settings › Plan; after checkout, Data offers databases.
-  await gate.getByRole("link", { name: "Upgrade to Pro" }).click();
-  await expect(page).toHaveURL(/\/settings\/billing$/);
-  await page.getByRole("button", { name: "Upgrade", exact: true }).click();
-  await page
-    .getByRole("dialog", { name: "Upgrade Foundry" })
-    .getByRole("button", { name: "Upgrade to Pro" })
-    .click();
-  await page.getByRole("button", { name: "Pay and subscribe" }).click();
-  await expect(page).toHaveURL(/\/settings\/billing$/);
-  await expect(
-    page.getByRole("heading", { name: /Foundry Pro/ }),
-  ).toContainText("Active");
-  // The wizard carries on where it was, now offering databases.
-  await openOnboardingPicker(page);
-  await expect(
-    addData(page).getByRole("button", { name: "PostgreSQL", exact: true }),
-  ).not.toHaveAccessibleDescription(/Needs Foundry Pro/);
-  await pickKind(page, "PostgreSQL");
-  await expect(addData(page).getByRole("note")).toHaveCount(0);
-  await expect(addData(page).getByLabel("Host", { exact: true })).toBeVisible();
-  await addData(page).getByRole("button", { name: "All connectors" }).click();
   await pickKind(page, "Amazon S3");
-  await expect(addData(page).getByRole("note")).toHaveCount(0);
   await expect(addData(page).getByLabel("Bucket")).toBeVisible();
-});
-
-test("offers databases on Foundry Max, as on Pro", async ({ page }) => {
-  await mock.configure({ checkoutCardOnFile: true });
-  await signInToNewWorkspace(page);
-  await page.goto("/settings/billing");
-  await page.getByRole("button", { name: "Upgrade", exact: true }).click();
-  const upgrade = page.getByRole("dialog", { name: "Upgrade Foundry" });
-  await upgrade.getByRole("radio", { name: "Max" }).check();
-  await upgrade.getByRole("button", { name: "Upgrade to Max" }).click();
-  await expect(
-    page.getByRole("heading", { name: /Foundry Max/ }),
-  ).toContainText("Active", { timeout: 15_000 });
-
-  await startFirstOntology(page);
-  await openOnboardingPicker(page);
-  for (const name of ["PostgreSQL", "MySQL", "Amazon S3"])
-    await expect(
-      addData(page).getByRole("button", { name, exact: true }),
-    ).not.toHaveAccessibleDescription(/Needs Foundry Pro/);
+  await addData(page).getByRole("button", { name: "All connectors" }).click();
   await pickKind(page, "PostgreSQL");
-  await expect(addData(page).getByRole("note")).toHaveCount(0);
   await expect(addData(page).getByLabel("Host", { exact: true })).toBeVisible();
+  await expect(addData(page).getByRole("note")).toHaveCount(0);
 });
 
 test("turns on change data capture on Foundry Max, PlanetScale's through its change stream", async ({
@@ -3454,8 +3383,8 @@ test("turns on change data capture on Foundry Max, PlanetScale's through its cha
   ).toBeChecked();
   await page.keyboard.press("Escape");
 
-  // Back on Pro, the stored setting can still be turned off, and a save that
-  // keeps it meets the Max gate, not Pro's.
+  // Back on Pro once Max's period ends, the stored setting can still be
+  // turned off, and a save that keeps it meets the Max gate, not Pro's.
   const connection = page.url();
   await page.goto("/settings/billing");
   await page.getByRole("button", { name: "Switch to Pro" }).click();
@@ -3463,6 +3392,11 @@ test("turns on change data capture on Foundry Max, PlanetScale's through its cha
     .getByRole("dialog", { name: "Switch to Foundry Pro?" })
     .getByRole("button", { name: "Switch to Pro" })
     .click();
+  await expect(
+    page.getByRole("heading", { name: /Foundry Max/ }),
+  ).toContainText("Ending");
+  await mock.configure({ foundryPeriodEnded: true });
+  await page.reload();
   await expect(
     page.getByRole("heading", { name: /Foundry Pro/ }),
   ).toContainText("Active", { timeout: 15_000 });
@@ -3478,38 +3412,6 @@ test("turns on change data capture on Foundry Max, PlanetScale's through its cha
   await expect(form.getByRole("note").last()).toContainText(
     "Change data capture needs Foundry Max",
   );
-  await expect(form).not.toContainText("MySQL connections need Foundry Pro");
-});
-
-test("gates a database connection's syncs once the workspace leaves Pro", async ({
-  page,
-}) => {
-  // The mock's Pro ends only at a period end, so the catalog says it has.
-  await page.route("**/foundry/connector-kinds", (route) =>
-    route.fulfill({
-      json: {
-        kinds: [
-          { kind: "stripe", requiresPro: false, available: true },
-          { kind: "postgres", requiresPro: true, available: false },
-        ],
-      },
-    }),
-  );
-  await signIn(page);
-  await page.goto("/data/connections/conn_acme_shop");
-  const gate = page.getByRole("note");
-  await expect(gate).toContainText("PostgreSQL connections need Foundry Pro");
-  await expect(
-    gate.getByRole("link", { name: "Upgrade to Pro" }),
-  ).toHaveAttribute("href", "/settings/billing");
-  await expect(page.getByRole("button", { name: "Sync now" })).toBeDisabled();
-  // A Stripe connection is in every plan.
-  await page.goto("/data/connections/conn_acme_stripe");
-  await expect(
-    page.getByRole("heading", { level: 1, name: "Stripe" }),
-  ).toBeVisible();
-  await expect(page.getByRole("note")).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "Sync now" })).toBeEnabled();
 });
 
 test("cancels a live sync, and the connection syncs again", async ({

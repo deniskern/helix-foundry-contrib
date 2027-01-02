@@ -29,6 +29,8 @@ import (
 	"github.com/helixdb/helix-foundry/backend/store/migrations"
 	"github.com/helixdb/helix-foundry/backend/store/model"
 	"github.com/helixdb/helix-foundry/backend/workspace/ai"
+	"github.com/helixdb/helix-foundry/backend/workspace/allowance"
+	"github.com/helixdb/helix-foundry/backend/workspace/allowance/allowancetest"
 )
 
 // The run sweep's tests run a plan end to end on the test MySQL server
@@ -68,6 +70,8 @@ func (sweepWorkspaces) Deleting(ctx context.Context, q store.Executor, id string
 	}
 	return deleting, err
 }
+
+func (sweepWorkspaces) Stopped(string) string { return "FALSE" }
 
 func openSweepSchema() (*sql.DB, error) {
 	rootDSN := os.Getenv("HELIX_TEST_ROOT_DSN")
@@ -344,16 +348,16 @@ WHERE table_schema = DATABASE() AND table_type = 'BASE TABLE' AND table_name <> 
 	h := &sweepHarness{t: t, ctx: ctx, raw: raw, db: db, ws: ws, o: o, reviser: &sweepReviser{},
 		team: &team{roles: map[string]ports.Role{ada: ports.RoleAdmin, olga: ports.RoleOwner}}, ai: &switchAI{}}
 	h.gen = &sweepGenerator{db: db, spend: 100_000, calls: map[string]int{}}
-	cfg := config.OntologyConfig{Lease: time.Minute, Timeout: time.Minute, MaxAttempts: 3, AnswerDays: 7, MaxQuestionRounds: 3, Concurrency: 1,
-		PerHour: 10, MaxTables: 50, Agent: config.AgentConfig{Limits: config.AgentLimits{MaxUSD: 5, MaxSteps: 200, MaxWallSecs: 1200}}}
+	cfg := config.OntologyConfig{Lease: time.Minute, Timeout: time.Minute, MaxAttempts: 3, AnswerDays: 7, MaxQuestionRounds: 3, Concurrency: 1, MaxRunningPerWorkspace: 1,
+		PerHour: 10, MaxTables: 50, MaxDocumentSets: 20, Agent: config.AgentConfig{Limits: config.AgentLimits{MaxUSD: 5, MaxSteps: 200, MaxWallSecs: 1200}}}
 	h.task = h.newTask(cfg)
 	return h
 }
 
 // newTask is a worker over the harness's store, generator and agent.
 func (h *sweepHarness) newTask(cfg config.OntologyConfig) *Task {
-	return &Task{cfg: cfg, lanes: lanes(cfg), graph: config.GraphConfig{MonthlyUSD: 100, MaxJobUSD: 20}, queue: h.db, generator: h.gen,
-		reviser: &reviser{db: h.db, agent: h.reviser}, plans: h.db, planDeps: draftplan.Deps{Store: h.db, AI: h.ai, MaxTables: cfg.MaxTables},
+	return &Task{cfg: cfg, lanes: lanes(cfg), graphBudget: config.GraphConfig{MonthlyUSD: 100, MaxJobUSD: 20}.MonthBudget, allowance: unlimited, queue: h.db, generator: h.gen,
+		reviser: &reviser{db: h.db, agent: h.reviser}, plans: h.db, planDeps: draftplan.Deps{Store: h.db, AI: h.ai, MaxTables: cfg.MaxTables, MaxDocumentSets: cfg.MaxDocumentSets},
 		driver: draftplan.Managers(h.team), workerID: "worker-" + id.New(), now: time.Now, finishPause: time.Millisecond}
 }
 
@@ -666,6 +670,61 @@ func TestRunSweep(t *testing.T) {
 		h.done(p.ID, 2)
 	})
 
+	// With the workspace's AI used up no step is queued: the plan holds and
+	// waits for no one, longer than for a person. The sweep looks again every
+	// ten minutes and goes on by itself once there is more.
+	t.Run("holds while the workspace's AI is used up, and goes on by itself", func(t *testing.T) {
+		h := newSweepHarness(t)
+		p := h.confirm(h.plan("core", "sales"), false, 5_000_000, false)
+		ledger := &allowancetest.Ledger{}
+		ledger.Use(allowancetest.Allowance)
+		meter, reads, key, clock := ledger.Meter(), 0, ai.SourceHelix, time.Now()
+		h.task.now = func() time.Time { return clock }
+		h.task.allowance = func(ctx context.Context, ws string) (*allowance.Status, error) {
+			reads++
+			return meter.NewWork(ctx, allowancetest.Key(key), ws)
+		}
+		h.settle()
+		held := h.holds(p.ID, model.HoldAllowance, 1)
+		if !strings.Contains(held.Hold.Detail, "used its AI") || time.Until(*held.ExpiresAt) < model.HoldingPlanTTL+24*time.Hour {
+			t.Fatalf("hold %+v until %s", held.Hold, held.ExpiresAt)
+		}
+		if got := h.steps(p.ID); len(got) != 1 {
+			t.Fatalf("%d steps, want the one it had", len(got))
+		}
+
+		// Still used up ten minutes on, it stays as it is.
+		clock = clock.Add(allowanceRetry)
+		h.settle()
+		if again := h.holds(p.ID, model.HoldAllowance, 1); again.Revision != held.Revision {
+			t.Fatal("a plan that waits was written again")
+		}
+		key = ai.SourceWorkspace
+		before := reads
+		h.settle()
+		if h.holds(p.ID, model.HoldAllowance, 1); reads != before {
+			t.Fatal("it was looked at again within ten minutes")
+		}
+		clock = clock.Add(allowanceRetry)
+		h.settle()
+		h.done(p.ID, 2)
+	})
+
+	// Where the workspace stands can't be read: the plan stays as it is, and
+	// the next sweep reads again.
+	t.Run("waits while the workspace's AI can't be read", func(t *testing.T) {
+		h := newSweepHarness(t)
+		p := h.confirm(h.plan("core", "sales"), false, 5_000_000, false)
+		h.task.allowance = func(context.Context, string) (*allowance.Status, error) { return nil, errors.New("away") }
+		h.settle()
+		if got := h.read(p.ID); got.State != model.PlanRunning || len(h.steps(p.ID)) != 1 {
+			t.Fatalf("plan %s %+v", got.State, got.Hold)
+		}
+		h.task.allowance = unlimited
+		h.settle()
+		h.done(p.ID, 2)
+	})
+
 	// A pause asked while a step runs holds the plan once it ends; a
 	// continue clears it.
 	t.Run("holds once paused", func(t *testing.T) {
@@ -829,7 +888,7 @@ func TestRunSweep(t *testing.T) {
 		h := newSweepHarness(t)
 		p := h.confirm(h.plan("core", "sales", "billing"), false, 5_000_000, false)
 		// Run step 0 alone, then sweep from several workers at once.
-		claimed, err := h.db.ClaimOntologyGeneration(h.ctx, h.task.workerID, time.Minute, model.OntologyAnyLane)
+		claimed, err := h.db.ClaimOntologyGeneration(h.ctx, h.task.workerID, time.Minute, model.OntologyAnyLane, 100)
 		if err != nil || claimed == nil {
 			t.Fatalf("claim %v", err)
 		}

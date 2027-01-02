@@ -1,10 +1,21 @@
 "use strict";
 
 const { API, App, appTester, bundle, nock } = require("./setup");
-const { test, afterEach } = require("node:test");
+const clock = require("../src/clock");
+const { test, afterEach, beforeEach } = require("node:test");
 const assert = require("node:assert/strict");
 
-afterEach(() => nock.cleanAll());
+// The sleeps between a poll's reads, which take no time here.
+const real = { ...clock };
+let slept = [];
+beforeEach(() => {
+  slept = [];
+  clock.sleep = async (ms) => void slept.push(ms);
+});
+afterEach(() => {
+  Object.assign(clock, real);
+  nock.cleanAll();
+});
 
 const run = (key, inputData) =>
   appTester(App.triggers[key].operation.perform, bundle(inputData));
@@ -128,7 +139,6 @@ const question = (id, status, done, extra = {}) => ({
   status,
   done,
   attempts: 1,
-  usd_micros: 40000,
   created_at: "2026-12-01T10:00:00Z",
   ...extra,
 });
@@ -179,7 +189,6 @@ test("new_answered_question returns the answered questions with their answers", 
         valid_at: "2026-11-30",
         created_at: "2026-12-01T10:00:00Z",
         finished_at: "2026-12-01T10:00:20Z",
-        cost_usd: 0.04,
       },
     ],
   );
@@ -196,7 +205,7 @@ test("new_answered_question can include questions that ended without an answer",
     })
     .get("/v1/ontologies/ont_1/questions/q2")
     .reply(200, {
-      ...question("q2", "failed", true, { usd_micros: undefined }),
+      ...question("q2", "failed", true),
       error: "the agent failed",
     })
     .get("/v1/ontologies/ont_1/questions/q1")
@@ -213,7 +222,6 @@ test("new_answered_question can include questions that ended without an answer",
     include_unanswered: "true",
   });
   assert.equal(got[0].error, "the agent failed");
-  assert.equal(got[0].cost_usd, 0);
   assert.equal(got[0].answer, "");
   assert.deepEqual(
     [got[1].cannot_answer_reason, got[1].gap],
@@ -237,19 +245,24 @@ test("a cannot_answer result without its words leaves them empty", async () => {
   assert.deepEqual([got.cannot_answer_reason, got.gap], ["", ""]);
 });
 
-test("new_answered_question reads at most the ten newest", async () => {
-  const questions = Array.from({ length: 12 }, (_, i) =>
+test("new_answered_question returns every finished question listed, 8 read a second", async () => {
+  const questions = Array.from({ length: 50 }, (_, i) =>
     question(`q${i}`, "answered", true),
   );
   const scope = nock(API)
     .get("/v1/ontologies/ont_1/questions")
     .reply(200, { questions });
-  for (let i = 0; i < 10; i++) {
+  for (let i = 0; i < 50; i++) {
     scope
       .get(`/v1/ontologies/ont_1/questions/q${i}`)
       .reply(200, question(`q${i}`, "answered", true));
   }
-  assert.equal((await run("new_answered_question", ont)).length, 10);
+  const got = await run("new_answered_question", ont);
+  assert.deepEqual(
+    got.map((q) => q.id),
+    questions.map((q) => q.id),
+  );
+  assert.deepEqual(slept, Array(6).fill(1000));
   assert.ok(scope.isDone());
 });
 
@@ -351,7 +364,6 @@ test("new_ready_load returns finished loads, newest first", async () => {
           current: false,
           created_at: "2026-11-01T00:00:00Z",
           finished_at: "2026-11-01T00:05:00Z",
-          usd_micros: 1250000,
           url: "https://u",
         },
         {
@@ -361,7 +373,6 @@ test("new_ready_load returns finished loads, newest first", async () => {
           status: "writing",
           current: false,
           created_at: "2026-12-03T00:00:00Z",
-          usd_micros: 0,
         },
         {
           id: "l3",
@@ -404,10 +415,8 @@ test("new_ready_load returns finished loads, newest first", async () => {
     current: true,
     created_at: "2026-12-02T00:00:00Z",
     finished_at: "",
-    cost_usd: 0,
     url: "",
   });
-  assert.equal(got[1].cost_usd, 1.25);
 });
 
 test("new_ready_load with no loads returns none", async () => {

@@ -27,6 +27,7 @@ import type {
   FoundryDocumentSet,
   FoundryEventSourceMode,
 } from "../../../shared/wfe";
+import { SELF_HOSTED } from "../../../shared/deployment";
 import {
   Button,
   EmptyState,
@@ -53,7 +54,7 @@ import {
 import { EventSourceTextField } from "../data/event-source-page";
 import { EventSourceSend, useEventSends } from "../data/event-source-send";
 import {
-  EVENT_SET_DEFAULTS,
+  EVENT_SET_DOCUMENTS,
   KINDS,
   connectorBadge,
   eventSourceLine,
@@ -66,7 +67,6 @@ import {
   piecesSet,
   setFolders,
   setHolding,
-  setSpend,
 } from "../data/model";
 import { needsSignIn } from "../data/sign-ins";
 import { useDataUpload } from "../data/upload";
@@ -126,9 +126,6 @@ import { errorText } from "../../api";
 // workspace's first upload), and a set uploaded into is chosen while there
 // is room.
 
-// Set per stamp in next.config.ts: empty where API sources take pieces only
-// over the Helix MCP (prod, local mode).
-const OVER_HTTP = !!process.env.NEXT_PUBLIC_HELIX_EVENTS_URL;
 const synced = (c: Connector) => (c.tables || []).length > 0;
 // An API source's pieces in its table: it can be chosen once it has some.
 const pieces = (c: Connector) => Number(eventsTable(c)?.rowCount || 0);
@@ -330,7 +327,7 @@ export function ConnectorPicker({
       await syncConnector(id, c.id, "setup");
       await qc.invalidateQueries({ queryKey: [id, "connectors"] });
     } catch (e) {
-      notify(errorText(e), true);
+      notify(errorText(e), e);
     } finally {
       setSyncing("");
     }
@@ -459,7 +456,9 @@ export function ConnectorPicker({
                   tables > MAX_TABLES && "is-over",
                 )}
               >
-                {formatNumber(tables)} of {MAX_TABLES} tables
+                {SELF_HOSTED
+                  ? plural(tables, "table")
+                  : `${formatNumber(tables)} of ${MAX_TABLES} tables`}
               </span>
             </>
           )}
@@ -763,7 +762,7 @@ export function EventSourcePicker({
     <Panel
       className="on-wrap-head"
       title="API sources"
-      subtitle="Choose sources your agents send pieces of data to, and how each is read: its fields through mappings, or its text by entity extraction."
+      subtitle="Data your own app pushes to Foundry as JSON, if you have your own connectors or pipeline."
       padded={false}
       actions={list.length > 0 && create("secondary")}
     >
@@ -780,11 +779,7 @@ export function EventSourcePicker({
           size="sm"
           icon={Braces}
           title="No API sources yet"
-          text={
-            OVER_HTTP
-              ? "Your apps and agents send an API source pieces of data over HTTP or the Helix MCP: JSON objects, each with an id. It can be chosen here once its first pieces have synced."
-              : "Your agents send an API source pieces of data over the Helix MCP: JSON objects, each with an id. It can be chosen here once its first pieces have synced."
-          }
+          text="Already have your own connectors? Push records from your code, and choose them here once the first ones arrive."
           action={create("primary")}
         />
       ) : (
@@ -820,7 +815,7 @@ export function EventSourcePicker({
 // One API source: its choice, where its pieces are (eventSourceLine), how
 // it is read (`mode`, a Segmented choice saying what each costs and keeps)
 // and, read by extraction, its text field, chosen in place by owners and
-// admins, with its pieces as documents and this month's spend; and its send
+// admins, with its pieces as documents; and its send
 // panel behind Send pieces. While it waits for pieces it polls its sends
 // (useEventSends) and the connectors.
 function EventSourceRow({
@@ -848,17 +843,11 @@ function EventSourceRow({
     [choosing, setChoosing] = useState(false);
   const readiness = eventSourceReadiness(c, mode, sets),
     own = piecesSet(sets, c.id),
-    spend = setSpend(own?.connector),
+    paused = !!own?.connector?.paused,
     { textField } = eventsConfig(c),
     label = connectorLabel(c.kind),
     name = c.name || label;
-  // The set's own numbers, else foundry.events' defaults.
-  const kept = own?.connector?.maxDocuments || EVENT_SET_DEFAULTS.maxDocuments,
-    usd =
-      Number(
-        own?.connector?.maxMonthSystemUsdMicros ||
-          EVENT_SET_DEFAULTS.maxMonthUsdMicros,
-      ) / 1e6;
+  const kept = own?.connector?.maxDocuments || EVENT_SET_DOCUMENTS;
   return (
     <li className={cx("on-connector", readiness !== "ready" && "is-off")}>
       <div className="on-connector-row">
@@ -889,10 +878,10 @@ function EventSourceRow({
           variant="ghost"
           icon={Send}
           aria-expanded={open}
-          aria-label={`Send pieces to ${name}`}
+          aria-label={`Send records to ${name}`}
           onClick={() => setOpen(!open)}
         >
-          Send pieces
+          Send records
         </Button>
       </div>
       <div className="on-event-more">
@@ -909,14 +898,14 @@ function EventSourceRow({
         </div>
         <p className="on-muted">
           {mode === STRUCTURED
-            ? "Fields map to types and properties. Every piece is kept, and arrives when the ontology refreshes."
-            : `Foundry’s agent reads each piece’s text as it arrives. The graph keeps the newest ${formatNumber(kept)}. About 1 cent a piece for each ontology that reads it, up to ${Number.isInteger(usd) ? `$${usd}` : `$${usd.toFixed(2)}`} a month for this source; past that, new pieces wait for next month.`}
+            ? "Fields map to types and properties. Every record is kept, and arrives when the ontology refreshes."
+            : `Foundry’s agent reads each record’s text as it arrives, which uses your plan’s AI. The graph keeps the newest ${formatNumber(kept)}.`}
         </p>
         {mode === EXTRACTION &&
           (readiness === "text-field" ? (
             canManage(role) ? (
               <p className="on-muted">
-                It has no text field yet: the field that holds each piece’s
+                It has no text field yet: the field that holds each record’s
                 text.{" "}
                 <Button
                   size="sm"
@@ -930,7 +919,7 @@ function EventSourceRow({
             ) : (
               <p className="on-muted">
                 It has no text field yet. An owner or admin of the workspace
-                chooses the field that holds each piece’s text.
+                chooses the field that holds each record’s text.
               </p>
             )
           ) : (
@@ -938,12 +927,9 @@ function EventSourceRow({
               Text field <span className="hf-mono">{textField}</span> ·{" "}
               {[
                 own?.documents
-                  ? `${setHolding(own)} pieces as documents`
-                  : spend?.level !== "paused" &&
-                    "its pieces become documents at its next sync",
-                spend?.level === "paused"
-                  ? `${spend.text}: new pieces wait until ${spend.until}`
-                  : spend?.level === "warn" && spend.text,
+                  ? `${setHolding(own)} records as documents`
+                  : !paused && "its records become documents at its next sync",
+                paused && "paused: its AI is used up, so new records wait",
               ]
                 .filter(Boolean)
                 .join(" · ")}
@@ -963,8 +949,7 @@ function EventSourceRow({
  * (setSourcesText): the sets people made, then each connection's own (a
  * Granola connection's Notes), grouped under it with how many documents
  * each holds, all text, and one choice for all of them. Reading a
- * connection's set into an ontology draws on the month's budget like any
- * set, but it may hold a thousand documents. An API source's own set is
+ * connection's set into an ontology uses the workspace's AI like any set, but it may hold a thousand documents. An API source's own set is
  * never listed (pickerSets): EventSourcePicker reads it, as the source by
  * extraction, which takes one of the MAX_GENERATION_SETS, so at most
  * setRoom(chosenEvents) can be chosen here. `chosen` is null until the sets
@@ -1196,7 +1181,9 @@ export function SetPicker({
                       <small>
                         {[
                           kind && connectorLabel(kind),
-                          "its syncs write these sets; extraction draws on the month’s budget",
+                          SELF_HOSTED
+                            ? "its syncs write these sets"
+                            : "its syncs write these sets; extracting them uses the workspace’s AI",
                         ]
                           .filter(Boolean)
                           .join(" · ")}

@@ -14,11 +14,33 @@ import (
 // ClaimFoundryAutomationRun leases the run due first to workerID, with its
 // spec: queued and due, or running under a lease that ran out. nil means none
 // is due.
+//
+// A run due in a workspace that may start no work (Workspaces.Stopped) is
+// cancelled instead, with the reason, before any is claimed: its next step
+// would act on what a person saw weeks before.
 func (s *mysqlDB) ClaimFoundryAutomationRun(ctx context.Context, workerID string, lease time.Duration) (*model.FoundryAutomationRun, error) {
+	stopped := dueFoundryAutomationRun + ` AND ` + s.workspaces.Stopped("foundry_automation_runs.workspace_id")
+	var ending bool
+	if err := s.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM foundry_automation_runs WHERE `+stopped+`)`).Scan(&ending); err != nil {
+		return nil, fmt.Errorf("find the runs of workspaces whose plan ended: %w", err)
+	}
+	if ending {
+		if err := s.withTx(ctx, func(tx *mysqlDB) error {
+			runs, err := tx.lockByID(ctx, "foundry_automation_runs", stopped)
+			if err != nil {
+				return err
+			}
+			return tx.cancelFoundryAutomationRuns(ctx, runs, foundryAutomationRunsCancel{Run: "The workspace's Foundry plan ended.",
+				Step: "The workspace's Foundry plan ended.", Turn: planEnded, Answer: "The workspace's Foundry plan ended before the run finished."})
+		}); err != nil {
+			return nil, fmt.Errorf("cancel the runs of workspaces whose plan ended: %w", err)
+		}
+	}
 	return claimLease(ctx, s.root, "foundry automation run", "foundry_automation_runs", workerID, lease,
 		func(tx *sql.Tx) (*model.FoundryAutomationRun, string, error) {
 			r, err := scanFoundryAutomationRun(tx.QueryRowContext(ctx, "SELECT spec, "+foundryAutomationRunColumns+`
-FROM foundry_automation_runs WHERE `+dueFoundryAutomationRun+` ORDER BY next_attempt_at, id LIMIT 1 FOR UPDATE SKIP LOCKED`), true)
+FROM foundry_automation_runs WHERE `+dueFoundryAutomationRun+`
+  AND NOT `+s.workspaces.Stopped("foundry_automation_runs.workspace_id")+` ORDER BY next_attempt_at, id LIMIT 1 FOR UPDATE SKIP LOCKED`), true)
 			if err != nil {
 				return nil, "", err
 			}
@@ -65,6 +87,23 @@ func (s *mysqlDB) StartFoundryAutomationNode(ctx context.Context, runID, workerI
 		}
 		_, err := tx.db.ExecContext(ctx, `INSERT INTO foundry_automation_run_nodes (run_id, node_id, status) VALUES (?, ?, ?)`, runID, nodeID, string(status))
 		if isDuplicateKey(err) {
+			return ErrConflict
+		}
+		return err
+	})
+}
+
+// PutBackFoundryAutomationNode takes back the start of an executing step of
+// the run workerID holds, whose call was refused before it did anything, so
+// the run starts it again later. ErrNotFound means workerID lost the run, and
+// ErrConflict that the step isn't executing.
+func (s *mysqlDB) PutBackFoundryAutomationNode(ctx context.Context, runID, workerID, nodeID string) error {
+	return s.withTx(ctx, func(tx *mysqlDB) error {
+		if err := tx.ownFoundryAutomationRun(ctx, runID, workerID); err != nil {
+			return err
+		}
+		err := execOrNotFound(ctx, tx.db, `DELETE FROM foundry_automation_run_nodes WHERE run_id=? AND node_id=? AND status='executing'`, runID, nodeID)
+		if errors.Is(err, ErrNotFound) {
 			return ErrConflict
 		}
 		return err
@@ -219,11 +258,12 @@ WHERE w.id=? AND w.started_by_automation_run_id IS NULL`, runID, job.ID)
 
 // YieldFoundryAutomationRun hands the run workerID holds back to the queue
 // until at, its attempts counted from none again: it got as far as waiting on
-// a step, so those that failed before it were passing.
-func (s *mysqlDB) YieldFoundryAutomationRun(ctx context.Context, id, workerID string, at time.Time) error {
+// a step, so those that failed before it were passing. why, unless empty, is
+// what the step waits for other than its own work.
+func (s *mysqlDB) YieldFoundryAutomationRun(ctx context.Context, id, workerID string, at time.Time, why string) error {
 	return execOrNotFound(ctx, s.db, `UPDATE foundry_automation_runs
-SET status='queued', attempts=0, lease_owner=NULL, lease_until=NULL, next_attempt_at=?`+ownedFoundryAutomationRun,
-		at.UTC(), id, workerID)
+SET status='queued', error=NULLIF(?, ''), attempts=0, lease_owner=NULL, lease_until=NULL, next_attempt_at=?`+ownedFoundryAutomationRun,
+		why, at.UTC(), id, workerID)
 }
 
 // RetryFoundryAutomationRun hands the run workerID holds back to the queue

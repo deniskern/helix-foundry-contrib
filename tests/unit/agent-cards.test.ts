@@ -1125,7 +1125,7 @@ describe("cardView", () => {
       "your click approves its steps",
     );
     expect(of("an agent set up").cost).toBe(
-      "Its Founder steps spend the workspace’s agents budget.",
+      "Its Founder steps use the workspace’s AI model.",
     );
     // A status this page doesn't know is left out.
     expect(
@@ -1205,7 +1205,7 @@ describe("cardView", () => {
       "From then on": "Foundry’s AI model",
     });
     expect(of("back to the workspace's model").does).toMatch(
-      /count toward its Founder budget/,
+      /^New threads run on the workspace’s AI model\. Threads/,
     );
     expect(facts("a helper revoked")).toEqual({
       Helper: "Ada's Mac",
@@ -1450,7 +1450,7 @@ describe("cardView", () => {
   });
 
   it("says what running it costs, and what to check", () => {
-    expect(of("a load").cost).toMatch(/at most \$\d+ for this load/);
+    expect(of("a load").cost).toMatch(/up to a load’s spending cap/);
     expect(of("a sync").cost).toBeUndefined();
     expect(of("a link").caution).toBeUndefined();
     expect(of("a link to another entity").caution).toBe(
@@ -1896,14 +1896,18 @@ describe("calls a limit kept from running", () => {
   it("words each reason for the person, never as the model was told", () => {
     expect(Object.keys(NOT_RUN_TEXT).sort()).toEqual(
       [
+        "approval",
         "asked",
         "asks",
         "calls",
         "input",
         "length",
+        "mail_calls",
+        "mail_read",
         "searched",
         "searches",
         "time",
+        "unapproved",
       ].sort(),
     );
     for (const text of Object.values(NOT_RUN_TEXT)) {

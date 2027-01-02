@@ -26,6 +26,7 @@ import (
 	foundrystore "github.com/helixdb/helix-foundry/backend/store"
 	foundrymodel "github.com/helixdb/helix-foundry/backend/store/model"
 	"github.com/helixdb/helix-foundry/backend/workspace/access"
+	"github.com/helixdb/helix-foundry/backend/workspace/allowance/allowancetest"
 )
 
 // agentStore keeps the Assistant's rows in memory. The MySQL tests hold the
@@ -49,6 +50,24 @@ type agentStore struct {
 	// and settings by "<workspace> <user>".
 	groups     []*foundrymodel.FoundryAgentThreadGroup
 	autoSettle map[string]foundrymodel.FoundryThreadAutoSettle
+	// approvals are what Google asked, by turn, with the choices a turn
+	// brought; a test that expires one deletes it.
+	approvals map[string]*foundrymodel.GmailApproval
+}
+
+// FoundrySlackBotScope is ws-1's Slack bot's, cred-bot: no other key is one.
+func (s *agentStore) FoundrySlackBotScope(_ context.Context, _, credentialID string) (foundrymodel.SlackBotScope, error) {
+	if credentialID != "cred-bot" {
+		return nil, foundrystore.ErrNotFound
+	}
+	return foundrymodel.SlackBotWorkspace{}, nil
+}
+
+func (s *agentStore) GetFoundryGmailApproval(_ context.Context, turnID string) (*foundrymodel.GmailApproval, error) {
+	if a, ok := s.approvals[turnID]; ok && a.Choices == nil {
+		return a, nil
+	}
+	return nil, foundrystore.ErrNotFound
 }
 
 func (s *agentStore) GetOntologyGeneration(_ context.Context, ontologyID, id string) (*foundrymodel.OntologyGeneration, error) {
@@ -148,8 +167,11 @@ func (s *agentStore) CreateFoundryAgentTurn(_ context.Context, t *foundrymodel.F
 	} else if t.LeavesHelper {
 		th.Runtime, th.RuntimeSessionID = foundrymodel.FoundryAgentRuntimeAPI, ""
 	}
+	if t.GmailChoices != nil {
+		s.approvals[t.Input].Choices = t.GmailChoices
+	}
 	stored := *t
-	stored.Status, stored.LeavesHelper = foundrymodel.FoundryAgentTurnQueued, false
+	stored.Status, stored.LeavesHelper, stored.GmailChoices = foundrymodel.FoundryAgentTurnQueued, false, nil
 	s.turns[t.ID] = &stored
 	return nil
 }
@@ -472,7 +494,7 @@ func newAgentFixture(t *testing.T) agentFixture {
 	reviews := &agentReviews{reviews: []*foundryv1.FoundryReview{{ReviewKey: "r-1", Reason: "low_confidence",
 		Settle: foundryv1.FoundryReviewSettle_FOUNDRY_REVIEW_SETTLE_RELEASE, DocId: "doc-1", Link: "signed_with", StatementHash: agentStatement}}}
 	host := &agentHost{service: (&integration.Service{Foundry: reviews, Actions: loads, Confirmations: confirm, Directory: agentDirectory{}}).ForAgent()}
-	s := &Service{deps: &runtimeDeps{Cfg: &cfg, DB: store, AI: hostedAI(t), ConnectorKeys: aiKeyring(t), AgentSessions: host, Databases: agentDatabases{}}}
+	s := &Service{deps: &runtimeDeps{Cfg: &cfg, DB: store, AI: hostedAI(t), Allowance: (&allowancetest.Ledger{}).Meter(), ConnectorKeys: aiKeyring(t), AgentSessions: host, Databases: agentDatabases{}}}
 	return agentFixture{s: s, store: store, loads: loads, confirm: confirm, host: host, reviews: reviews}
 }
 
@@ -707,6 +729,7 @@ func TestSendFoundryAgentMessage(t *testing.T) {
 		for reason, want := range map[foundrymodel.FoundryAgentRefusalReason]string{
 			foundrymodel.FoundryAgentThreadBusy: "FOUNDRY_AGENT_THREAD_BUSY", foundrymodel.FoundryAgentBudget: "FOUNDRY_AGENT_BUDGET",
 			foundrymodel.FoundryAgentSlackSearched: "FOUNDRY_AGENT_THREAD_SLACK_SEARCHED",
+			foundrymodel.FoundryAgentMailRead:      "FOUNDRY_AGENT_THREAD_MAIL_READ",
 		} {
 			f := newAgentFixture(t)
 			f.store.refusal = foundrymodel.FoundryAgentRefusal{Reason: reason, Detail: "no"}

@@ -103,11 +103,7 @@ func TestSyncerConnectorDocuments(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, f.db.CreateConnector(ctx, &model.Connector{ID: connectorID, WorkspaceID: ws, Kind: "fake", Name: "Notes app",
 		Config: json.RawMessage(`{}`), SecretCiphertext: sealed, SecretKeyID: keyID, SecretHint: "…"}))
-	plans := config.DefaultPlans()
-	for i := range plans {
-		plans[i].Kinds = append(plans[i].Kinds, "fake")
-	}
-	planCatalog, err := foundryplan.NewCatalog(plans, nil)
+	planCatalog, err := foundryplan.NewCatalog(config.DefaultPlans())
 	require.NoError(t, err)
 	kind := &notesKind{notes: [][3]string{{"n2", "1|a", "second"}, {"n1", "1|a", "first"}}}
 	bucket := &syncBucket{objects: map[string][]byte{}}
@@ -115,6 +111,7 @@ func TestSyncerConnectorDocuments(t *testing.T) {
 		DB: f.db, Catalog: connector.NewCatalogOf(kind), Keys: keys, PlanCatalog: planCatalog, Refresh: f.db, Snapshots: bucket,
 		MaxRows: 100, MaxBytes: 1 << 20, TempDir: t.TempDir(), Documents: bucket, MaxDocumentBytes: 1 << 20, MaxPDFBytes: 3 << 20, MaxPerStream: 1000,
 		PurgeGrace: time.Hour, MonthBudget: func(time.Time) model.FoundryGraphBudget { return noBudget },
+		Allowances: func(time.Time) map[string]model.FoundrySetAllowance { return nil },
 	}
 	rows := int64(0)
 	// run claims a sync of the connector and runs it as worker, which may not

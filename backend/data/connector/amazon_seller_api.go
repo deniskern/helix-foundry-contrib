@@ -46,6 +46,7 @@ var amazonOps = map[string]amazonOp{
 	"getReport":                    {2, 15},
 	"getReports":                   {0.0222, 10},
 	"getReportDocument":            {0.0167, 15},
+	"createRestrictedDataToken":    {1, 10},
 	"listTransactions":             {0.5, 10},
 	"listFinancialEventGroups":     {0.5, 30},
 	"getInventorySummaries":        {2, 2},
@@ -102,6 +103,9 @@ type amazonClient struct {
 	chosen   []string
 	region   amazonRegion
 	acct     *amazonAccount
+	// restricted, when set, is the Restricted Data Token its calls carry in
+	// place of the account's access token (reportDocument).
+	restricted string
 }
 
 func (k *amazonSellerKind) client(s AmazonSellerSettings, secret amazonSellerSecret) *amazonClient {
@@ -137,6 +141,9 @@ func (c *amazonClient) limiter(op string) *rate.Limiter {
 // accessToken is the account's access token, exchanged for the refresh
 // token when the last one is within five minutes of expiring.
 func (c *amazonClient) accessToken(ctx context.Context) (string, error) {
+	if c.restricted != "" {
+		return c.restricted, nil
+	}
 	current := func() string {
 		c.acct.mu.Lock()
 		defer c.acct.mu.Unlock()
@@ -222,9 +229,10 @@ func amazonMessage(body []byte) string {
 
 // do sends one call of op: a GET of path with query, or with body a POST of
 // it as JSON, under op's limiter and the account's access token. A rate
-// limit waits a token of the bucket, at least retryBackoff's doubling, and a
-// GET's server error or dropped connection (resend) is retried, each up to
-// maxRetries; a wait past longWait is refused with when the limit lifts. An
+// limit waits a token of the bucket, at least retryBackoff's doubling, and the
+// server error or dropped connection (resend) of a GET, or of a Restricted
+// Data Token's POST, is retried, each up to maxRetries; a wait past longWait
+// is refused with when the limit lifts. An
 // access token Amazon calls expired is exchanged once more; a client secret
 // it calls expired is refused as a rejected credential. Every other answer
 // comes back as it is.
@@ -258,6 +266,9 @@ func (c *amazonClient) do(ctx context.Context, op, method, path string, query ur
 		if body != nil {
 			req.Header.Set("Content-Type", "application/json")
 		}
+		if op == "createRestrictedDataToken" {
+			readOnly(req) // another token is as good, and starts no work
+		}
 		res, err := c.k.http.Do(req)
 		if err != nil {
 			if err = resend(ctx, req, attempt, err); err == nil {
@@ -286,7 +297,7 @@ func (c *amazonClient) do(ctx context.Context, op, method, path string, query ur
 			c.acct.mu.Unlock()
 			renewed = true
 			continue
-		case res.StatusCode == http.StatusUnauthorized:
+		case res.StatusCode == http.StatusUnauthorized && c.restricted == "":
 			return 0, nil, amazonRejectedToken()
 		case res.StatusCode == http.StatusTooManyRequests:
 			wait := max(time.Duration(float64(time.Second)/float64(max(limiter.Limit(), 1e-6))), retryBackoff(attempt, ""))
@@ -300,10 +311,10 @@ func (c *amazonClient) do(ctx context.Context, op, method, path string, query ur
 			}
 			continue
 		case res.StatusCode >= 500 && res.StatusCode != http.StatusNotImplemented:
-			// A POST starts work (a report, a query) that a server error may
-			// have started anyway: it isn't sent again, so the next attempt
+			// A POST that starts work (a report, a query) may have started it
+			// despite a server error: it isn't sent again, so the next attempt
 			// spends no second slot of the create quota on it.
-			if attempt >= maxRetries || method != http.MethodGet {
+			if attempt >= maxRetries || !replayable(req) {
 				return 0, nil, refused(nil, "Amazon's %s failed (HTTP %d); Helix will retry", op, res.StatusCode)
 			}
 			if err := amazonSleep(ctx, retryBackoff(attempt, res.Header.Get("Retry-After"))); err != nil {
@@ -353,10 +364,17 @@ func (c *amazonClient) call(ctx context.Context, op, method, path string, query 
 	return nil
 }
 
+// errAmazonInvalid is a request Amazon refused for what it asks (HTTP 400).
+var errAmazonInvalid = errors.New("amazon: an invalid request")
+
 // amazonRefusal words a call's answer that isn't a success: nil for 200
 // and 202.
 func amazonRefusal(op string, status int, body []byte, roles []string) error {
 	why := amazonMessage(body)
+	var cause error
+	if status == http.StatusBadRequest {
+		cause = errAmazonInvalid
+	}
 	switch {
 	case status == http.StatusOK || status == http.StatusAccepted:
 		return nil
@@ -365,9 +383,9 @@ func amazonRefusal(op string, status int, body []byte, roles []string) error {
 	case status == http.StatusForbidden:
 		return refused(nil, "Amazon refused the app's %s (%s)", op, cmp.Or(why, "access denied"))
 	case why != "":
-		return refused(nil, "Amazon's %s answered HTTP %d: %s", op, status, why)
+		return refused(cause, "Amazon's %s answered HTTP %d: %s", op, status, why)
 	}
-	return refused(nil, "Amazon's %s answered HTTP %d; Helix will retry", op, status)
+	return refused(cause, "Amazon's %s answered HTTP %d; Helix will retry", op, status)
 }
 
 // amazonMarketplace is one marketplace the seller takes part in.
@@ -607,6 +625,7 @@ var amazonReportRoles = map[string][]string{
 	amazonReplacements:      {amazonRoleFulfillment},
 	amazonFeedback:          {amazonRoleInsights},
 	amazonSellerPerformance: {amazonRoleInsights},
+	amazonVATTransactions:   {amazonRoleTaxInvoicing},
 }
 
 // amazonReportSpec is one report a read requests: its type, marketplaces
@@ -736,9 +755,13 @@ func (r *amazonRead) forget(spec amazonReportSpec) {
 // createReport asks Amazon to build spec's report and returns its id.
 func (c *amazonClient) createReport(ctx context.Context, spec amazonReportSpec) (string, error) {
 	body := map[string]any{"reportType": spec.Type, "marketplaceIds": spec.Marketplaces}
-	if spec.Type == amazonLedger {
+	switch spec.Type {
+	case amazonLedger:
 		// Without both options the Summary View defaults to monthly totals.
 		body["reportOptions"] = map[string]string{"aggregateByLocation": "COUNTRY", "aggregatedByTimePeriod": "DAILY"}
+	case amazonListings:
+		// Its column names follow the store's language otherwise.
+		body["reportOptions"] = map[string]string{"preferredReportDocumentLocale": "en_US"}
 	}
 	if !spec.Start.IsZero() {
 		body["dataStartTime"], body["dataEndTime"] = amazonTime(spec.Start), amazonTime(spec.End.Add(-time.Second))
@@ -781,7 +804,9 @@ func (c *amazonClient) awaitReport(ctx context.Context, spec amazonReportSpec, i
 		case "FATAL":
 			why := ""
 			if r.ReportDocumentID != "" {
-				why = c.errorDocument(ctx, "getReportDocument", "/reports/2021-06-30/documents/"+url.PathEscape(r.ReportDocumentID))
+				if reader, path, err := c.reportDocument(ctx, spec.Type, r.ReportDocumentID); err == nil {
+					why = reader.errorDocument(ctx, "getReportDocument", path)
+				}
 			}
 			return "", r.ProcessingStatus, refused(nil, "Amazon could not build the report %s%s; Helix will retry", spec, amazonBecause(why))
 		case "IN_QUEUE", "IN_PROGRESS":
@@ -842,6 +867,29 @@ func (c *amazonClient) documentURL(u *url.URL) bool {
 	}
 	base, err := url.Parse(c.base)
 	return err == nil && u.Scheme == base.Scheme && u.Host == base.Host
+}
+
+// reportDocument is where a report's document, or its error document, is,
+// and the client that may read it: a VAT report's takes a Restricted Data
+// Token for that one document, as the report names buyers.
+func (c *amazonClient) reportDocument(ctx context.Context, reportType, doc string) (*amazonClient, string, error) {
+	path := "/reports/2021-06-30/documents/" + url.PathEscape(doc)
+	if reportType != amazonVATTransactions {
+		return c, path, nil
+	}
+	body := map[string]any{"restrictedResources": []any{map[string]any{"method": http.MethodGet, "path": path}}}
+	var answer struct {
+		Token string `json:"restrictedDataToken"`
+	}
+	if err := c.call(ctx, "createRestrictedDataToken", http.MethodPost, "/tokens/2021-03-01/restrictedDataToken", nil, body, amazonReportRoles[reportType], &answer); err != nil {
+		return nil, "", err
+	}
+	if answer.Token == "" {
+		return nil, "", fmt.Errorf("amazon createRestrictedDataToken: the answer has no token")
+	}
+	reader := *c
+	reader.restricted = answer.Token
+	return &reader, path, nil
 }
 
 // document fetches a report's or query's document (op at path gives its
@@ -911,18 +959,40 @@ func (c *amazonClient) document(ctx context.Context, op, path string, read func(
 // errAmazonSkip stops reading a document whose rows another one holds.
 var errAmazonSkip = errors.New("amazon: skip the rest of the document")
 
-// reportRows writes every row of a report's tab-separated document.
+// errAmazonHeader is a listings report without a column its table is read by.
+var errAmazonHeader = errors.New("amazon: the report lacks a column")
+
+// amazonListingsColumn refuses a listings report's row without the column its
+// table is read by. Amazon keeps a report it made in another language for up
+// to six hours, whatever language the next request names.
+func amazonListingsColumn(row map[string]any, column string) error {
+	if _, ok := row[column]; ok {
+		return nil
+	}
+	return refused(errAmazonHeader, "Amazon's listings report has no %s column, perhaps as it is in the store's language; Helix will read it again",
+		strings.ReplaceAll(column, "_", "-"))
+}
+
+// reportRows writes every row of a report's document.
 func (c *amazonClient) reportRows(ctx context.Context, reportType, doc string, each func(map[string]any) error) error {
-	return c.document(ctx, "getReportDocument", "/reports/2021-06-30/documents/"+url.PathEscape(doc), func(r io.Reader) error {
-		if reportType == amazonSellerPerformance {
+	c, path, err := c.reportDocument(ctx, reportType, doc)
+	if err != nil {
+		return err
+	}
+	return c.document(ctx, "getReportDocument", path, func(r io.Reader) error {
+		switch reportType {
+		case amazonSellerPerformance:
 			return amazonPerformanceRows(r, each) // the one JSON report
+		case amazonVATTransactions:
+			return amazonVATRows(r, each)
 		}
 		return amazonTSV(r, reportType, each)
 	})
 }
 
-// amazonAmount is a settlement report's amount as a number: Amazon writes
-// some currencies with a decimal comma. Text it can't read stays as it is.
+// amazonAmount is a settlement or VAT report's amount as a number: Amazon
+// writes some currencies with a decimal comma. Text it can't read stays as
+// it is.
 func amazonAmount(v any) any {
 	s, ok := v.(string)
 	if !ok {
@@ -1029,26 +1099,39 @@ type amazonReport struct {
 	CreatedTime      time.Time `json:"createdTime"`
 }
 
+// amazonListMarketplaces is the most marketplaces getReports takes in a call;
+// createReport takes 25, more than any region has.
+const amazonListMarketplaces = 10
+
 // listReports lists the reports of type done since since, for the
-// marketplaces, newest first. Every page after the first sends its token
-// alone, as Amazon requires.
+// marketplaces, newest first, each once: a report of marketplaces two calls
+// name is in both answers. Every page after the first sends its token alone,
+// as Amazon requires.
 func (c *amazonClient) listReports(ctx context.Context, reportType string, marketplaces []string, since time.Time) ([]amazonReport, error) {
-	query := url.Values{"reportTypes": {reportType}, "processingStatuses": {"DONE"}, "pageSize": {"100"},
-		"createdSince": {amazonTime(since)}, "marketplaceIds": {strings.Join(marketplaces, ",")}}
 	var out []amazonReport
-	for {
-		var page struct {
-			Reports   []amazonReport `json:"reports"`
-			NextToken string         `json:"nextToken"`
+	seen := map[string]bool{}
+	for some := range slices.Chunk(marketplaces, amazonListMarketplaces) {
+		query := url.Values{"reportTypes": {reportType}, "processingStatuses": {"DONE"}, "pageSize": {"100"},
+			"createdSince": {amazonTime(since)}, "marketplaceIds": {strings.Join(some, ",")}}
+		for {
+			var page struct {
+				Reports   []amazonReport `json:"reports"`
+				NextToken string         `json:"nextToken"`
+			}
+			if err := c.call(ctx, "getReports", http.MethodGet, "/reports/2021-06-30/reports", query, nil, amazonReportRoles[reportType], &page); err != nil {
+				return nil, err
+			}
+			for _, report := range page.Reports {
+				if !seen[report.ReportID] {
+					seen[report.ReportID] = true
+					out = append(out, report)
+				}
+			}
+			if page.NextToken == "" {
+				break
+			}
+			query = url.Values{"nextToken": {page.NextToken}}
 		}
-		if err := c.call(ctx, "getReports", http.MethodGet, "/reports/2021-06-30/reports", query, nil, amazonReportRoles[reportType], &page); err != nil {
-			return nil, err
-		}
-		out = append(out, page.Reports...)
-		if page.NextToken == "" {
-			break
-		}
-		query = url.Values{"nextToken": {page.NextToken}}
 	}
 	slices.SortStableFunc(out, func(a, b amazonReport) int { return b.CreatedTime.Compare(a.CreatedTime) })
 	return out, nil
@@ -1443,7 +1526,8 @@ func (r *amazonRead) inventory(ctx context.Context, write func(map[string]any) e
 
 // catalog writes the catalog item of every ASIN each marketplace's
 // listings report names, 20 a call: the listings report the listings
-// table read in the last 6 hours, else a new one. An ASIN the catalog
+// table read in the last 6 hours, else a new one, as when that one has no
+// ASINs' column. An ASIN the catalog
 // doesn't hold has no row.
 func (r *amazonRead) catalog(ctx context.Context, now time.Time, write func(map[string]any) error) error {
 	for _, m := range r.marketplaces {
@@ -1454,6 +1538,9 @@ func (r *amazonRead) catalog(ctx context.Context, now time.Time, write func(map[
 		var asins []string
 		seen := map[string]struct{}{}
 		collect := func(_ amazonReportSpec, row map[string]any) error {
+			if err := amazonListingsColumn(row, "asin1"); err != nil {
+				return err
+			}
 			if asin, _ := row["asin1"].(string); asin != "" {
 				if _, dup := seen[asin]; !dup {
 					seen[asin] = struct{}{}
@@ -1462,9 +1549,12 @@ func (r *amazonRead) catalog(ctx context.Context, now time.Time, write func(map[
 			}
 			return nil
 		}
-		if len(reports) > 0 && reports[0].ReportDocumentID != "" {
+		listed := len(reports) > 0 && reports[0].ReportDocumentID != ""
+		if listed {
 			err = r.client.reportRows(ctx, amazonListings, reports[0].ReportDocumentID, func(row map[string]any) error { return collect(amazonReportSpec{}, row) })
-		} else {
+		}
+		// Another of the seller's apps may have asked for that one, in its own language.
+		if !listed || errors.Is(err, errAmazonHeader) {
 			err = r.reports(ctx, []amazonReportSpec{{Type: amazonListings, Marketplaces: []string{m.ID}}}, collect)
 		}
 		if err != nil {

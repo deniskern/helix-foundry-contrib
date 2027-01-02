@@ -15,7 +15,7 @@ import {
   catalogSlug,
   featuredFirst,
   EVENT_CAPACITY_WARNING,
-  EVENT_SET_DEFAULTS,
+  EVENT_SET_DOCUMENTS,
   KINDS,
   MAX_NAME_BYTES,
   canLeaveTablesOut,
@@ -81,7 +81,6 @@ import {
   setHolding,
   missedNotice,
   setLimitNotice,
-  setSpend,
   mongodbHost,
   mongodbSignIn,
   amazonSummary,
@@ -279,7 +278,7 @@ describe("kinds and roles", () => {
     expect(settings).toEqual({
       config:
         '{\n  "foundry": {\n    "url": "https://ingest.helix-db.com",\n    "connection": "conn_1"\n  }\n}',
-      secrets: "SP_MCP_FOUNDRY_TOKEN=<send token>",
+      secrets: "SP_MCP_FOUNDRY_TOKEN=<API key>",
       host: "ingest.helix-db.com",
     });
     // The host (and port) the gateway's network must reach, without the
@@ -419,7 +418,7 @@ describe("syncs", () => {
           ...at,
         }),
       ),
-    ).toBe("Took 4s · Some periods not read");
+    ).toBe("Took 4s · Some data not read");
     expect(syncSummary(sync({ status: "CONNECTOR_SYNC_STATUS_QUEUED" }))).toBe(
       "—",
     );
@@ -668,14 +667,14 @@ describe("API sources", () => {
 
   it("says its state in a line", () => {
     const cases: [Parameters<typeof eventSourceLine>[0], string][] = [
-      [{ type: "empty" }, "Waiting for its first pieces"],
+      [{ type: "empty" }, "Waiting for its first records"],
       [
         { type: "received", pieces: 1 },
-        "1 piece received; its first sync is about a minute away",
+        "1 record received; its first sync is about a minute away",
       ],
       [
         { type: "received", pieces: 12000 },
-        "12,000 pieces received; its first sync is about a minute away",
+        "12,000 records received; its first sync is about a minute away",
       ],
       [
         {
@@ -684,7 +683,7 @@ describe("API sources", () => {
           syncedAt: "2026-10-23T10:04:40Z",
           arriving: 0,
         },
-        "1 piece, synced just now",
+        "1 record, synced just now",
       ],
       [
         {
@@ -693,11 +692,11 @@ describe("API sources", () => {
           syncedAt: "2026-10-23T10:00:00Z",
           arriving: 5,
         },
-        "1,200 pieces, synced 5m ago, 5 more arriving",
+        "1,200 records, synced 5m ago, 5 more arriving",
       ],
       [
         { type: "synced", rows: 3, arriving: 1500 },
-        "3 pieces, 1,500 more arriving",
+        "3 records, 1,500 more arriving",
       ],
     ];
     for (const [state, line] of cases)
@@ -764,7 +763,7 @@ describe("API sources", () => {
     ).toEqual({
       percent: 12,
       warn: false,
-      text: "12% full: 240,000 of 2,000,000 pieces, 0.3 of 2 GiB",
+      text: "12% full: 240,000 of 2,000,000 records, 0.3 of 2 GiB",
     });
     const cases: [string, ReturnType<typeof cap>, number, boolean, string][] = [
       [
@@ -772,7 +771,7 @@ describe("API sources", () => {
         cap(0, 0),
         0,
         false,
-        "0% full: 0 of 2,000,000 pieces, 0 of 2 GiB",
+        "0% full: 0 of 2,000,000 records, 0 of 2 GiB",
       ],
       // Rounded down, as the WFE's warning counts it.
       [
@@ -780,28 +779,28 @@ describe("API sources", () => {
         cap(1_599_999, 0),
         79,
         false,
-        "79% full: 1,599,999 of 2,000,000 pieces, 0 of 2 GiB",
+        "79% full: 1,599,999 of 2,000,000 records, 0 of 2 GiB",
       ],
       [
         "at 80% of its rows",
         cap(1_600_000, 0),
         80,
         true,
-        "80% full: 1,600,000 of 2,000,000 pieces, 0 of 2 GiB",
+        "80% full: 1,600,000 of 2,000,000 records, 0 of 2 GiB",
       ],
       [
         "at 85% of its bytes",
         cap(10, 1_825_361_101),
         85,
         true,
-        "85% full: 10 of 2,000,000 pieces, 1.7 of 2 GiB",
+        "85% full: 10 of 2,000,000 records, 1.7 of 2 GiB",
       ],
       [
         "full",
         cap(2_000_000, GiB),
         100,
         true,
-        "100% full: 2,000,000 of 2,000,000 pieces, 1 of 2 GiB",
+        "100% full: 2,000,000 of 2,000,000 records, 1 of 2 GiB",
       ],
       // Its bytes in the unit of their cap.
       [
@@ -809,21 +808,21 @@ describe("API sources", () => {
         cap(2, 5000, 10, 100_000),
         20,
         false,
-        "20% full: 2 of 10 pieces, 4.9 of 97.7 KiB",
+        "20% full: 2 of 10 records, 4.9 of 97.7 KiB",
       ],
       [
         "a cap in bytes",
         cap(1, 500, 10, 1000),
         50,
         false,
-        "50% full: 1 of 10 pieces, 500 of 1000 bytes",
+        "50% full: 1 of 10 records, 500 of 1000 bytes",
       ],
       [
         "a cap of 1 KiB",
         cap(0, 512, 10, 1024),
         50,
         false,
-        "50% full: 0 of 10 pieces, 0.5 of 1 KiB",
+        "50% full: 0 of 10 records, 0.5 of 1 KiB",
       ],
     ];
     for (const [what, c, percent, warn, text] of cases)
@@ -887,7 +886,7 @@ describe("API sources' documents", () => {
 
   it("checks a typed name as the WFE checks it", () => {
     const columnOf = (name: string) =>
-      `${name} is a column of every piece, not a field of its data.`;
+      `${name} is a column of every record, not a field of its data.`;
     const holds = (name: string, held: string) =>
       `A text field holds strings; this API source holds ${name} as ${held}.`;
     const cases: [string, string, string | undefined][] = [
@@ -1028,328 +1027,94 @@ describe("API sources' documents", () => {
     for (const [what, s, want] of cases) expect(setHolding(s), what).toBe(want);
   });
 
-  it("says this month's spend of the allowance, amber from 80%, and paused while the WFE says so until the 1st", () => {
-    const oct = Date.parse("2026-10-24T12:00:00Z");
-    const spend = (spent?: string, max?: string, paused?: boolean) => ({
-      connectorId: "src",
-      stream: "pieces",
-      monthSystemUsdMicros: spent,
-      maxMonthSystemUsdMicros: max,
-      paused,
-    });
-    expect(EVENT_CAPACITY_WARNING).toBe(80);
-    const cases: [string, ReturnType<typeof spend>, number, unknown][] = [
-      [
-        "nothing spent",
-        spend("0", "5000000"),
-        oct,
-        { level: "room", text: "$0.00 of $5.00 this month" },
-      ],
-      [
-        "nothing spent, sparse",
-        spend(undefined, "5000000"),
-        oct,
-        { level: "room", text: "$0.00 of $5.00 this month" },
-      ],
-      [
-        "some",
-        spend("1200000", "5000000"),
-        oct,
-        { level: "room", text: "$1.20 of $5.00 this month" },
-      ],
-      // Cents rounded down: it never says more than was spent.
-      [
-        "just under 80%",
-        spend("3999999", "5000000"),
-        oct,
-        { level: "room", text: "$3.99 of $5.00 this month" },
-      ],
-      [
-        "at 80%",
-        spend("4000000", "5000000"),
-        oct,
-        { level: "warn", text: "$4.00 of $5.00 this month" },
-      ],
-      [
-        "a µ$ short",
-        spend("4999999", "5000000"),
-        oct,
-        { level: "warn", text: "$4.99 of $5.00 this month" },
-      ],
-      [
-        "spent",
-        spend("5000000", "5000000", true),
-        oct,
-        {
-          level: "paused",
-          text: "$5.00 of $5.00 this month",
-          until: "November 1",
-        },
-      ],
-      // The documents in flight when it ran out may pass it.
-      [
-        "past it",
-        spend("5031000", "5000000", true),
-        oct,
-        {
-          level: "paused",
-          text: "$5.03 of $5.00 this month",
-          until: "November 1",
-        },
-      ],
-      [
-        "spent in December",
-        spend("5000000", "5000000", true),
-        Date.parse("2026-12-15T00:00:00Z"),
-        {
-          level: "paused",
-          text: "$5.00 of $5.00 this month",
-          until: "January 1",
-        },
-      ],
-      // A UTC month, whatever the browser's zone.
-      [
-        "spent in the month's last second",
-        spend("5000000", "5000000", true),
-        Date.parse("2026-10-31T23:59:59Z"),
-        {
-          level: "paused",
-          text: "$5.00 of $5.00 this month",
-          until: "November 1",
-        },
-      ],
-      [
-        "spent in the month's first second",
-        spend("5000000", "5000000", true),
-        Date.parse("2026-11-01T00:00:00Z"),
-        {
-          level: "paused",
-          text: "$5.00 of $5.00 this month",
-          until: "December 1",
-        },
-      ],
-      // Spent, but it holds no documents, so its next sync writes them.
-      [
-        "spent, not paused",
-        spend("5000000", "5000000", false),
-        oct,
-        { level: "warn", text: "$5.00 of $5.00 this month" },
-      ],
-      [
-        "spent, paused sparse",
-        spend("5000000", "5000000"),
-        oct,
-        { level: "warn", text: "$5.00 of $5.00 this month" },
-      ],
-      // The workspace's allowance for its API sources is spent.
-      [
-        "paused with some of its own left",
-        spend("1200000", "5000000", true),
-        oct,
-        {
-          level: "paused",
-          text: "$1.20 of $5.00 this month",
-          until: "November 1",
-        },
-      ],
-      [
-        "another allowance",
-        spend("6100000", "7500000"),
-        oct,
-        { level: "warn", text: "$6.10 of $7.50 this month" },
-      ],
-      [
-        "a spend it can't read",
-        spend("x", "5000000"),
-        oct,
-        { level: "room", text: "$0.00 of $5.00 this month" },
-      ],
-    ];
-    for (const [what, c, now, want] of cases)
-      expect(setSpend(c, now), what).toEqual(want);
-  });
-
-  it("says nothing of a set without an allowance", () => {
-    expect(setSpend(undefined)).toBeUndefined();
-    expect(setSpend(null)).toBeUndefined();
-    // A Granola set: "0" spent, no allowance.
-    expect(
-      setSpend({
-        connectorId: "g",
-        stream: "notes",
-        monthSystemUsdMicros: "0",
-      }),
-    ).toBeUndefined();
-    expect(setSpend({ maxMonthSystemUsdMicros: "0" })).toBeUndefined();
-    expect(setSpend({ maxMonthSystemUsdMicros: "x" })).toBeUndefined();
-    expect(setSpend({ maxMonthSystemUsdMicros: "-1" })).toBeUndefined();
-    // Paused says nothing without an allowance to say it of.
-    expect(
-      setSpend({ monthSystemUsdMicros: "0", paused: true }),
-    ).toBeUndefined();
-  });
-
-  it("says what saving a text field costs before it saves, naming who reads the set", () => {
+  it("says what saving a text field does before it saves, naming who reads the set", () => {
     const set = (
       maxDocuments?: number,
-      max?: string,
-      spent?: string,
       paused?: boolean,
     ): FoundryDocumentSet => ({
       id: "s",
-      connector: {
-        connectorId: "src",
-        stream: "pieces",
-        maxDocuments,
-        maxMonthSystemUsdMicros: max,
-        monthSystemUsdMicros: spent,
-        paused,
-      },
+      connector: { connectorId: "src", stream: "pieces", maxDocuments, paused },
     });
-    const oct = Date.parse("2026-10-24T12:00:00Z");
-    const reread = (n: string, usd: string) =>
-      `Foundry re-reads this API source’s newest ${n} pieces. Extracting them comes out of its ${usd} for the month.`;
+    const reread = (n: string) =>
+      `Foundry re-reads this API source’s newest ${n} records and extracts them again.`;
     // A person's sync writes while the set is paused; extracting what it
-    // wrote waits for the month, or a person's load.
-    const later = (n: string, until: string) =>
-      `Foundry re-reads this API source’s newest ${n} pieces. Its extraction is paused until ${until}, so ontologies read the new text from then, or from a load a person starts.`;
+    // wrote waits.
+    const later = (n: string) =>
+      `Foundry re-reads this API source’s newest ${n} records. Extracting them is paused, so ontologies read the new text once it goes on.`;
     const removed =
-      "Foundry removes this API source’s pieces as documents at its next sync.";
+      "Foundry removes this API source’s records as documents at its next sync.";
     const save = (name: string) => ({
       title: `Use ${name} as the text field?`,
       action: "Save text field",
     });
+    const clear = {
+      title: "Stop using reply as the text field?",
+      action: "Clear text field",
+    };
     const cases: [
       string,
       Parameters<typeof textFieldConfirm>,
       ReturnType<typeof textFieldConfirm>,
     ][] = [
-      // Before its first sync with one, it has no set: the defaults stand in.
+      // Before its first sync with one, it has no set: the default stands in.
       [
         "a first one",
         ["", "reply", undefined, []],
-        { ...save("reply"), text: reread("500", "$5") },
-      ],
-      [
-        "a change",
-        ["reply", "body", set(500, "5000000"), []],
-        { ...save("body"), text: reread("500", "$5") },
+        { ...save("reply"), text: reread("500") },
       ],
       [
         "a change, read by one",
-        ["reply", "body", set(500, "5000000"), ["Support"]],
-        { ...save("body"), text: `${reread("500", "$5")} Support reads them.` },
+        ["reply", "body", set(500), ["Support"]],
+        { ...save("body"), text: `${reread("500")} Support reads them.` },
       ],
       [
         "a change, read by two",
-        ["reply", "body", set(500, "5000000"), ["Support", "Sales"]],
+        ["reply", "body", set(500), ["Support", "Sales"]],
         {
           ...save("body"),
-          text: `${reread("500", "$5")} Support and Sales read them.`,
+          text: `${reread("500")} Support and Sales read them.`,
         },
       ],
       [
         "a change, read by three",
-        ["reply", "body", set(500, "5000000"), ["Support", "Sales", "Ops"]],
+        ["reply", "body", set(500), ["Support", "Sales", "Ops"]],
         {
           ...save("body"),
-          text: `${reread("500", "$5")} Support, Sales, and Ops read them.`,
+          text: `${reread("500")} Support, Sales, and Ops read them.`,
         },
       ],
-      // The set's own numbers win.
+      // The set's own number wins.
       [
-        "another set's numbers",
-        ["reply", "body", set(1000, "7500000"), []],
-        { ...save("body"), text: reread("1,000", "$7.50") },
+        "another set's number",
+        ["reply", "body", set(1000), []],
+        { ...save("body"), text: reread("1,000") },
       ],
       [
         "a set that says none",
         ["reply", "body", set(), []],
-        { ...save("body"), text: reread("500", "$5") },
-      ],
-      [
-        "clearing",
-        ["reply", "", set(500, "5000000"), []],
-        {
-          title: "Stop using reply as the text field?",
-          text: removed,
-          action: "Clear text field",
-        },
-      ],
-      [
-        "clearing, read by one",
-        ["reply", "", set(500, "5000000"), ["Support"]],
-        {
-          title: "Stop using reply as the text field?",
-          text: `${removed} Support reads them.`,
-          action: "Clear text field",
-        },
-      ],
-      [
-        "a change with some of the month left",
-        ["reply", "body", set(500, "5000000", "4990000", false), [], oct],
-        { ...save("body"), text: reread("500", "$5") },
-      ],
-      [
-        "a change while paused",
-        ["reply", "body", set(500, "5000000", "5000000", true), [], oct],
-        { ...save("body"), text: later("500", "November 1") },
+        { ...save("body"), text: reread("500") },
       ],
       [
         "a change while paused, read by one",
-        [
-          "reply",
-          "body",
-          set(500, "5000000", "6000000", true),
-          ["Support"],
-          oct,
-        ],
-        {
-          ...save("body"),
-          text: `${later("500", "November 1")} Support reads them.`,
-        },
+        ["reply", "body", set(1000, true), ["Support"]],
+        { ...save("body"), text: `${later("1,000")} Support reads them.` },
       ],
-      // The workspace's allowance for its API sources is spent.
+      ["clearing", ["reply", "", set(500), []], { ...clear, text: removed }],
       [
-        "a change while paused with some of its own left",
-        ["reply", "body", set(500, "5000000", "1000000", true), [], oct],
-        { ...save("body"), text: later("500", "November 1") },
+        "clearing, read by one",
+        ["reply", "", set(500), ["Support"]],
+        { ...clear, text: `${removed} Support reads them.` },
       ],
+      // Clearing extracts nothing, so it never waits.
       [
-        "a change while another month is paused, by another set's numbers",
-        [
-          "reply",
-          "body",
-          set(1000, "7500000", "7500000", true),
-          [],
-          Date.parse("2026-12-31T23:59:59Z"),
-        ],
-        { ...save("body"), text: later("1,000", "January 1") },
-      ],
-      // A set whose field was cleared holds no documents, so it is not
-      // paused.
-      [
-        "a first one once the month is spent",
-        ["", "reply", set(500, "5000000", "5000000", false), [], oct],
-        { ...save("reply"), text: reread("500", "$5") },
-      ],
-      // Clearing spends nothing, so it never waits.
-      [
-        "clearing once the month is spent",
-        ["reply", "", set(500, "5000000", "5000000", true), [], oct],
-        {
-          title: "Stop using reply as the text field?",
-          text: removed,
-          action: "Clear text field",
-        },
+        "clearing while paused",
+        ["reply", "", set(500, true), []],
+        { ...clear, text: removed },
       ],
     ];
     for (const [what, args, want] of cases)
       expect(textFieldConfirm(...args), what).toEqual(want);
-    expect(EVENT_SET_DEFAULTS).toEqual({
-      maxDocuments: 500,
-      maxMonthUsdMicros: 5_000_000,
-    });
+    expect(EVENT_SET_DOCUMENTS).toBe(500);
   });
 });
 
@@ -2010,7 +1775,7 @@ describe("credential forms", () => {
         cursorColumns: { Customers: "rv" },
       },
     });
-    // The other database kinds follow tables by their log, not a cursor.
+    // PostgreSQL and MySQL follow tables by a cursor too, below log capture.
     expect(
       toConfig({
         ...emptyForm("postgres"),
@@ -2020,7 +1785,7 @@ describe("credential forms", () => {
         password: "p",
         cursorColumns: "orders updated_at",
       } as ConnectionForm),
-    ).not.toHaveProperty("postgres.cursorColumns");
+    ).toHaveProperty("postgres.cursorColumns", { orders: "updated_at" });
     const stored = {
       sqlserver: {
         host: "sql.example.com",
@@ -2558,9 +2323,11 @@ describe("credential forms", () => {
       "replacements",
       "seller_feedback",
       "seller_performance",
+      "vat_transactions",
     ]);
     expect(amazonDated("fba_inventory_ledger")).toBe(true);
     expect(amazonDated("storage_fees")).toBe(true);
+    expect(amazonDated("vat_transactions")).toBe(true);
     expect(amazonDated("seller_performance")).toBe(false);
     expect(amazonDated("transaction_breakdowns")).toBe(false);
   });
@@ -4964,6 +4731,12 @@ describe("S3", () => {
         endpoint: "https://minio.example.com",
       }),
     );
+    // An edit sends how the connection reads a file of one object, so its
+    // test reads what its syncs do; a new one leaves it to the WFE.
+    for (const wholeRecords of [false, true]) {
+      const s3 = { bucket: "b", wholeRecords, role: { roleArn: "arn" } };
+      expect(toConfig(formFromConfig("s3", { s3 }))).toEqual({ s3 });
+    }
     // Sparse configs, as a gateway omits empty fields.
     expect(formFromConfig("s3", { s3: { keys: {} } })).toEqual(
       form({ access: "keys" }),

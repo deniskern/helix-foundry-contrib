@@ -4,7 +4,7 @@
 // the same thing in every deployment:
 //
 //	foundry.*                Foundry           connectors, sync, ontologies, AI, documents, graph, read, ask, enrichment, events, notify, agent, slack
-//	billing.autumn.foundry.* Billing           the plan catalog and the checkout return page
+//	billing.autumn.foundry.* Billing           the plan catalog, the AI each plan includes and the checkout return page
 //	backend.foundry_read.*   Read              where the API reaches foundry-read
 //
 // Host is set by the host itself, never loaded. Defaults is every setting's
@@ -27,7 +27,8 @@ type Config struct {
 	// Foundry is the foundry block.
 	Foundry Foundry
 	// Billing is the plan catalog, in rank order with the free plan first,
-	// and the page checkout returns to.
+	// how much AI each plan includes and from when that decides, and the page
+	// checkout returns to.
 	Billing Billing
 	// Read is where the API reaches the foundry-read service.
 	Read ReadClient
@@ -66,6 +67,16 @@ type Host struct {
 // draft's email) and the workers that queue and send emails all read this
 // one value, so they never disagree.
 func (h Host) SendsMail() bool { return !h.Local || h.LocalMail }
+
+// Hold is a cap Foundry holds as a constant, of n (a workspace's document
+// sets, say): n hosted, and none on a standalone install, whose owner
+// answers for it.
+func (h Host) Hold(n int64) model.Cap {
+	if h.Local {
+		return model.NoCap
+	}
+	return model.Cap(n)
+}
 
 // LiveAIReport is what testing a default model provider found, as the ai
 // package's ProbeReport writes it in JSON: empty until a test ends, then
@@ -141,6 +152,7 @@ type Foundry struct {
 	Dashboards  DashboardsConfig  `koanf:"dashboards"`
 	Automations AutomationsConfig `koanf:"automations"`
 	Slack       SlackConfig       `koanf:"slack"`
+	Gmail       GmailConfig       `koanf:"gmail"`
 	Onboarding  OnboardingConfig  `koanf:"onboarding"`
 	Audit       AuditConfig       `koanf:"audit"`
 }
@@ -181,8 +193,9 @@ type OnboardingConfig struct {
 // whatever came of it.
 type CompanyResearchConfig struct {
 	// PerUserPerHour is how many calls one person makes in an hour:
-	// research and goals together, or advice alone.
-	PerUserPerHour int `koanf:"per_user_per_hour"`
+	// research and goals together, or advice alone. Both limits may be -1,
+	// no cap, on a self-hosted install.
+	PerUserPerHour model.Cap `koanf:"per_user_per_hour"`
 	// MonthlyUSD is a workspace's monthly budget for them, apart from every
 	// other: a call is made only while what the month spent plus the
 	// call's worst case fits it.
@@ -190,14 +203,14 @@ type CompanyResearchConfig struct {
 }
 
 // MonthlyMicros is MonthlyUSD in millionths of a US dollar.
-func (r CompanyResearchConfig) MonthlyMicros() int64 { return int64(math.Round(r.MonthlyUSD * 1e6)) }
+func (r CompanyResearchConfig) MonthlyMicros() model.Cap { return capMicros(r.MonthlyUSD) }
 
 // validate checks the limits at key, their place in the config.
 func (r CompanyResearchConfig) validate(key string) error {
 	switch {
-	case r.PerUserPerHour < 1:
+	case r.PerUserPerHour == 0:
 		return fmt.Errorf("%s.per_user_per_hour must be positive", key)
-	case !(r.MonthlyUSD > 0) || math.IsInf(r.MonthlyUSD, 0):
+	case r.MonthlyUSD == 0:
 		return fmt.Errorf("%s.monthly_usd must be positive", key)
 	}
 	return nil
@@ -271,6 +284,9 @@ func (c *Config) Validate(roles Roles) error {
 			return err
 		}
 	}
+	if err := c.validateCaps(); err != nil {
+		return err
+	}
 	if err := c.validateRoles(roles); err != nil {
 		return err
 	}
@@ -291,6 +307,85 @@ func (c *Config) Validate(roles Roles) error {
 	return nil
 }
 
+// FoundryAt is the foundry block as it holds at now: itself, or, once the AI
+// each plan includes decides what runs (Billing.AllowanceDecides), without
+// monthly budgets. What bounds one run, an hour or what runs at once stays.
+func (c *Config) FoundryAt(now time.Time) Foundry {
+	if c.Billing.AllowanceDecides(now) {
+		return c.Foundry.WithoutMonthlyBudgets()
+	}
+	return c.Foundry
+}
+
+// WithoutMonthlyBudgets is f with no cap on what any kind of AI work may
+// cost a workspace, or one of its sets or grantees, in a month.
+func (f Foundry) WithoutMonthlyBudgets() Foundry {
+	for _, usd := range []*float64{
+		&f.Agent.MonthlyUSD, &f.Ask.MonthlyUSD, &f.Ask.GranteeMonthlyUSD, &f.Automations.MonthlyUSD, &f.Documents.DeepRead.MonthlyUSD,
+		&f.Events.MaxSystemUSDPerSourceMonth, &f.Events.MaxSystemUSDPerWorkspaceMonth, &f.Graph.MonthlyUSD, &f.Onboarding.Research.MonthlyUSD,
+		&f.Ontology.PlanAdvice.MonthlyUSD, &f.Reviews.Advise.MonthlyUSD, &f.Workflows.Assess.MonthlyUSD,
+	} {
+		*usd = noCapUSD
+	}
+	return f
+}
+
+// noCapUSD is a monthly budget in dollars that is no cap, as model.NoCap is
+// for a count.
+const noCapUSD = float64(model.NoCap)
+
+// capMicros is a monthly budget in dollars as a cap in millionths of one:
+// model.NoCap for noCapUSD.
+func capMicros(usd float64) model.Cap {
+	if usd == noCapUSD {
+		return model.NoCap
+	}
+	return model.Cap(math.Round(usd * 1e6))
+}
+
+// validateCaps checks every setting that may be -1, no cap: a hosted
+// deployment may never set it, so none is uncapped by a mistake in its
+// config, and any other negative is no cap's value anywhere. What 0 means is
+// each setting's own (validateRoles): refused, or nothing may be spent.
+func (c *Config) validateCaps() error {
+	f := c.Foundry
+	for _, limit := range []struct {
+		key   string
+		value float64
+	}{
+		{"foundry.ai.probe.per_hour", float64(f.AI.Probe.PerHour)},
+		{"foundry.agent.monthly_usd", f.Agent.MonthlyUSD},
+		{"foundry.agent.per_hour", float64(f.Agent.PerHour)},
+		{"foundry.ask.monthly_usd", f.Ask.MonthlyUSD},
+		{"foundry.ask.per_hour", float64(f.Ask.PerHour)},
+		{"foundry.ask.grantee_monthly_usd", f.Ask.GranteeMonthlyUSD},
+		{"foundry.ask.grantee_per_hour", float64(f.Ask.GranteePerHour)},
+		{"foundry.automations.max_per_workspace", float64(f.Automations.MaxPerWorkspace)},
+		{"foundry.automations.monthly_usd", f.Automations.MonthlyUSD},
+		{"foundry.automations.runs_per_day", float64(f.Automations.RunsPerDay)},
+		{"foundry.documents.deep_read.monthly_usd", f.Documents.DeepRead.MonthlyUSD},
+		{"foundry.documents.max_per_workspace", float64(f.Documents.MaxPerWorkspace)},
+		{"foundry.graph.monthly_usd", f.Graph.MonthlyUSD},
+		{"foundry.onboarding.research.monthly_usd", f.Onboarding.Research.MonthlyUSD},
+		{"foundry.onboarding.research.per_user_per_hour", float64(f.Onboarding.Research.PerUserPerHour)},
+		{"foundry.ontology.max_document_sets", float64(f.Ontology.MaxDocumentSets)},
+		{"foundry.ontology.max_tables", float64(f.Ontology.MaxTables)},
+		{"foundry.ontology.per_hour", float64(f.Ontology.PerHour)},
+		{"foundry.ontology.plan_advice.monthly_usd", f.Ontology.PlanAdvice.MonthlyUSD},
+		{"foundry.ontology.plan_advice.per_user_per_hour", float64(f.Ontology.PlanAdvice.PerUserPerHour)},
+		{"foundry.reviews.advise.monthly_usd", f.Reviews.Advise.MonthlyUSD},
+		{"foundry.workflows.assess.monthly_usd", f.Workflows.Assess.MonthlyUSD},
+	} {
+		switch {
+		case limit.value == noCapUSD && !c.Host.Local:
+			return fmt.Errorf("%s is -1 (no cap), which only a self-hosted install may set", limit.key)
+		case limit.value != noCapUSD && !(limit.value >= 0) || math.IsInf(limit.value, 0):
+			return fmt.Errorf("%s is %v; it must be positive, or -1 for no cap on a self-hosted install", limit.key, limit.value)
+		}
+	}
+	return nil
+}
+
 // validateLocal checks a standalone install's Foundry settings: its own
 // settings complete, and nothing a hosted deployment alone has.
 func (c *Config) validateLocal() error {
@@ -304,19 +399,21 @@ func (c *Config) validateLocal() error {
 			return fmt.Errorf("local mode needs %s", required.name)
 		}
 	}
-	// With no plan sold every workspace is on the first, Free: locally that
-	// one plan is everything, so no connector is behind a plan.
+	// With no plan sold every workspace is on the first: locally the only one.
 	plans := c.Billing.Plans
 	if len(plans) != 1 || plans[0].AutumnPlanID != "" {
 		return fmt.Errorf("local mode sells no plan: billing.autumn.foundry.plans must be one plan with no autumn_plan_id")
 	}
+	// Model work runs on the install's own key or its owner's.
+	if !c.Billing.AllowanceFrom.IsZero() {
+		return fmt.Errorf("local mode limits no AI work: remove billing.autumn.foundry.allowance_from")
+	}
 	// Clay sends only through the foundry-events door, a hosted role an
-	// install hasn't (below), so a local plan needs every kind but Clay
-	// (cmd/foundry/foundry.yaml's leaves it out).
-	defaults := DefaultPlans()
-	for _, kind := range defaults[len(defaults)-1].Kinds {
-		if kind != model.ConnectorKindClay && !slices.Contains(plans[0].Kinds, kind) {
-			return fmt.Errorf("local mode's plan must allow every connector kind; it lacks %q", kind)
+	// install hasn't (below), so an install offers every kind but Clay
+	// (cmd/foundry's defaults).
+	for _, kind := range ConnectorKinds() {
+		if kind != model.ConnectorKindClay && !slices.Contains(c.Foundry.Connectors.Kinds, kind) {
+			return fmt.Errorf("local mode offers every connector kind: foundry.connectors.kinds lacks %q", kind)
 		}
 	}
 	// A boost lifts a database's limit at the gateway and waits for its sync;
@@ -343,6 +440,11 @@ func (c *Config) validateLocal() error {
 	// only through the relay, which carries no user token.
 	if c.Foundry.Slack.UserSearch != SlackUserSearchOff {
 		return fmt.Errorf("local mode has no Slack search as each person: remove foundry.slack.user_search")
+	}
+	// Reading a person's Gmail takes a Google OAuth client Google reviewed,
+	// which is Helix's.
+	if c.Foundry.Gmail.On() {
+		return fmt.Errorf("local mode reads no one's Gmail: remove foundry.gmail.workspaces")
 	}
 	return nil
 }
@@ -455,6 +557,9 @@ func (c *Config) validateRoles(roles Roles) error {
 			return err
 		}
 	}
+	if err := f.Gmail.validate(roles, f.Agent); err != nil {
+		return err
+	}
 	if err := f.Slack.validate(roles, c.Host.Local, f.Agent); err != nil {
 		return err
 	}
@@ -469,7 +574,7 @@ func (c *Config) validateRoles(roles Roles) error {
 	}
 	// The API reads and saves the setting; the workers and foundry-read
 	// make the model calls.
-	if roles.modelCalls() || roles.API {
+	if roles.modelCalls() || roles.API || roles.SyncWorker {
 		if err := f.AI.validate(c.Host.Local, roles.modelCalls()); err != nil {
 			return err
 		}
@@ -478,8 +583,11 @@ func (c *Config) validateRoles(roles Roles) error {
 		return fmt.Errorf("foundry.ai.probe.lease %s must be at least its timeout %s plus %s, and %s for Founder's tool check while foundry.agent is on",
 			p.Lease, p.Timeout, AIProbeOverhead, AIToolCheckTimeout)
 	}
-	if roles.API && f.Ontology.PerHour < 1 {
+	if roles.API && f.Ontology.PerHour == 0 {
 		return fmt.Errorf("foundry.ontology.per_hour must be positive")
+	}
+	if (roles.API || roles.OntologyWorker) && (f.Ontology.MaxTables == 0 || f.Ontology.MaxDocumentSets == 0) {
+		return fmt.Errorf("foundry.ontology max_tables and max_document_sets must be positive")
 	}
 	if (roles.API || roles.OntologyWorker || roles.NotifyWorker) && f.Ontology.AnswerDays < 1 {
 		return fmt.Errorf("foundry.ontology.answer_days must be positive")
@@ -487,8 +595,8 @@ func (c *Config) validateRoles(roles Roles) error {
 	if roles.OntologyWorker && f.Ontology.MaxQuestionRounds < 1 {
 		return fmt.Errorf("foundry.ontology.max_question_rounds must be positive")
 	}
-	if roles.OntologyWorker && f.Ontology.Concurrency < 1 {
-		return fmt.Errorf("foundry.ontology.concurrency must be positive")
+	if o := f.Ontology; roles.OntologyWorker && (o.Concurrency < 1 || o.MaxRunningPerWorkspace < 1) {
+		return fmt.Errorf("foundry.ontology concurrency and max_running_per_workspace must be positive")
 	}
 	if roles.EnrichmentWorker {
 		if err := c.validateEnrichmentWorker(); err != nil {
@@ -607,17 +715,16 @@ func (c *Config) validateGraphWorker() error {
 		return fmt.Errorf("foundry.graph.agent.addr must be a loopback address, not %q: model keys reach the agent in plaintext", g.Agent.Addr)
 	case g.Agent.MaxWorkBytes <= 0 || g.Agent.CacheKeepBytes < 0:
 		return fmt.Errorf("foundry.graph.agent.max_work_bytes must be positive, and cache_keep_bytes not negative")
-	case g.PollInterval <= 0 || g.Lease <= 0 || g.Concurrency < 1 || g.Timeout <= 0 || g.MaxAttempts < 1 || g.ShutdownDrain <= 0:
-		return fmt.Errorf("foundry.graph poll_interval, lease, concurrency, timeout, max_attempts and shutdown_drain must be positive")
+	case g.PollInterval <= 0 || g.Lease <= 0 || g.Concurrency < 1 || g.MaxRunningPerWorkspace < 1 || g.Timeout <= 0 || g.MaxAttempts < 1 || g.ShutdownDrain <= 0:
+		return fmt.Errorf("foundry.graph poll_interval, lease, concurrency, max_running_per_workspace, timeout, max_attempts and shutdown_drain must be positive")
 	case g.HelixTimeoutSecs < 1 || g.ChunkRows < 1 || g.DocumentsInFlight < 1:
 		return fmt.Errorf("foundry.graph helix_timeout_secs, chunk_rows and documents_in_flight must be positive")
 	case g.Lease < g.GraphRetryFloor() || g.RetryBackoff < g.GraphRetryFloor():
 		// An attempt stops writing a Helix timeout before its lease could lapse (the rest is its time between
 		// renewals), and a retry reads the store once a write that timed out has committed or not.
 		return c.graphFloorError(g)
-	case g.MaxJobUSD <= 0 || g.MonthlyUSD <= g.MaxJobUSD:
-		// Work no person started stops max_job_usd short of the month: at or below it, none would run.
-		return fmt.Errorf("foundry.graph max_job_usd must be positive and monthly_usd above max_job_usd")
+	case g.MaxJobUSD <= 0 || g.MonthlyUSD > 0 && g.MonthlyUSD < g.MaxJobUSD:
+		return fmt.Errorf("foundry.graph max_job_usd must be positive and monthly_usd at least max_job_usd, or 0 to spend nothing")
 	case g.RebuildEvery <= 0:
 		return fmt.Errorf("foundry.graph.rebuild_every must be positive")
 	case g.RetainLoads < 1:
@@ -678,6 +785,9 @@ func (c *Config) validateAutomationWorker() error {
 	case a.PollInterval <= 0 || a.Lease < MinAutomationLease || a.MaxAttempts < 1 || a.RetryBackoff <= 0 || a.Settle <= 0 || a.WatchEvery <= 0 ||
 		a.WatchBatch < 1 || a.FailureBackoff <= 0 || a.StepWait <= 0:
 		return fmt.Errorf("foundry.automations poll_interval, max_attempts, retry_backoff, settle, watch_every, watch_batch, failure_backoff and step_wait must be positive, and lease at least %s (twice an action step's timeout)", MinAutomationLease)
+	case f.Sync.Timeout <= 0 || f.Sync.MaxAttempts < 1:
+		// How long a step waits for the sync it started.
+		return fmt.Errorf("foundry.sync timeout and max_attempts must be positive when 'foundry-automation-worker' is in tasks")
 	}
 	return nil
 }

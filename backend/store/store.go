@@ -87,6 +87,13 @@ type Workspaces interface {
 	// Deleting reports whether a workspace is deleted or being deleted:
 	// ErrNotFound when it is absent.
 	Deleting(ctx context.Context, q Executor, id string) (bool, error)
+	// Stopped is SQL that is true while the workspace in column may start no
+	// work, as its plan ended (plan.Ended), and false otherwise, never null:
+	// a workspace the host has no plan row of isn't stopped. The statements
+	// that claim or queue work join it to theirs, so it takes no arguments,
+	// reads by the workspace's key, locks nothing and is the same for every
+	// call with one column, which is a column of theirs and never input.
+	Stopped(column string) string
 }
 
 // ReadStore is the read-only surface.
@@ -160,6 +167,7 @@ type ReadStore interface {
 	GetActiveOntologyGeneration(ctx context.Context, ontologyID string) (*model.OntologyGeneration, error)
 	ListDueFoundryRefreshes(ctx context.Context, afterDue time.Time, afterID string, limit int) ([]*model.FoundryOntology, error)
 	ListFoundryRereads(ctx context.Context, classes []string, afterID string, limit int) ([]*model.FoundryOntology, error)
+	ListFoundryAllowanceWaits(ctx context.Context, afterID string, limit int) ([]*model.FoundryOntology, error)
 	GetOntologyGeneration(ctx context.Context, ontologyID, id string) (*model.OntologyGeneration, error)
 	CountOntologyGenerationsAhead(ctx context.Context, gen *model.OntologyGeneration, lane model.OntologyGenerationLane) (int, error)
 	ListOntologyGenerations(ctx context.Context, ontologyID string, limit int) ([]*model.OntologyGeneration, error)
@@ -173,6 +181,7 @@ type ReadStore interface {
 	ListOntologyRateSamples(ctx context.Context, workspaceID string, limit int) ([]model.OntologyRateSample, error)
 	ListOntologyStepRateSamples(ctx context.Context, workspaceID string, limit int) ([]model.OntologyRateSample, error)
 	ListRunningPlans(ctx context.Context, limit int) ([]*model.OntologyPlan, error)
+	ListAllowanceHeldPlans(ctx context.Context, afterID string, limit int) ([]*model.OntologyPlan, error)
 	ListSubgraphReviews(ctx context.Context, ontologyID string) ([]model.OntologySubgraphReview, error)
 
 	ListFoundryLoadDecisions(ctx context.Context, loadID, afterID string, documentIDs []string, limit int) ([]*model.FoundryReviewDecision, error)
@@ -269,6 +278,7 @@ type ReadStore interface {
 	CheckFoundryLoadEnrichment(ctx context.Context, loadID, provider string) (model.FoundryEnrichmentChecks, error)
 	ListFoundryEnrichmentSweeps(ctx context.Context, callsBefore, supersededBefore, wholeBefore time.Time, limit int) ([]model.FoundryEnrichmentSweep, error)
 	ListFoundryEnrichmentPurges(ctx context.Context, maxAttempts, limit int) ([]*model.FoundryEnrichmentPurge, error)
+	FoundryLoadWithdraws(ctx context.Context, ontologyID, loadID string) (bool, error)
 
 	// Foundry source grants and what current loads hold
 	ListFoundryAccessGrants(ctx context.Context, workspaceID string, principals []access.Principal) ([]model.FoundryAccessGrant, error)
@@ -353,6 +363,17 @@ type ReadStore interface {
 	ListFoundryAgentActions(ctx context.Context, threadID string) ([]*model.FoundryAgentAction, error)
 	// How a person keeps their threads: groups and auto-settle (foundry_agent_organize.go)
 	GetFoundryAgentThreadKeeping(ctx context.Context, workspaceID, userID string) (model.FoundryAgentThreadKeeping, error)
+
+	// Each person's own Gmail sign-in, which Founder reads their mail with (foundry_gmail.go)
+	GetFoundryGmailAccount(ctx context.Context, workspaceID, userID string) (*model.GmailAccount, error)
+	CountFoundryGmailSub(ctx context.Context, googleSub string) (int, error)
+	GetFoundryGmailApproval(ctx context.Context, turnID string) (*model.GmailApproval, error)
+	// The emails Founder drafted, and what of their chat they are checked
+	// against (foundry_gmail_drafts.go)
+	GetFoundryGmailDraft(ctx context.Context, workspaceID, userID, id string) (*model.GmailDraft, error)
+	ListFoundryGmailDrafts(ctx context.Context, threadID string) ([]*model.GmailDraft, error)
+	ListFoundryAgentPersonWords(ctx context.Context, threadID string) ([]string, error)
+	ListFoundryAgentToolCalls(ctx context.Context, threadID string) ([]model.FoundryAgentToolCall, error)
 
 	// Helix Foundry for Slack: installs, links, threads and replies (foundry_slack.go)
 	GetFoundrySlackInstall(ctx context.Context, workspaceID string) (*model.SlackInstall, error)
@@ -442,6 +463,9 @@ type ReadStore interface {
 
 	// The workspace's audit log (foundry_audit.go)
 	ListFoundryAuditEvents(ctx context.Context, q audit.Query) (audit.Page, error)
+
+	// What AI work has cost (foundry_ai_spend.go)
+	SumFoundryAISpend(ctx context.Context, workspaceID string, since time.Time) (map[model.AIWork]model.AISpent, error)
 }
 
 // Store is ReadStore plus every write.
@@ -462,6 +486,7 @@ type Store interface {
 	BreakConnectorAccounts(ctx context.Context, workspaceID, userID, reason string) error
 	BreakConnectorAccount(ctx context.Context, workspaceID, connectorID string, generation int, reason string) (bool, error)
 	MarkConnectorAccountChecked(ctx context.Context, workspaceID, connectorID string) error
+	RenewConnectorSecret(ctx context.Context, workspaceID, connectorID string, was, sealed []byte, keyID string) (bool, error)
 	DeferConnectorAccountCheck(ctx context.Context, workspaceID, connectorID string, checkedAt time.Time) error
 	DeleteConnectorAccountPurge(ctx context.Context, id string) error
 	RetryConnectorAccountPurge(ctx context.Context, id, lastError string, after time.Duration) error
@@ -524,14 +549,14 @@ type Store interface {
 	CreateOntologyVersion(ctx context.Context, v *model.OntologyVersion) error
 	SetCurrentOntologyVersion(ctx context.Context, workspaceID, ontologyID, versionID string, expected, by *string) (*model.FoundryLoadMove, error)
 	SameFoundrySplitRoot(ctx context.Context, ontologyID, a, b string) (bool, error)
-	EnqueueOntologyGeneration(ctx context.Context, gen *model.OntologyGeneration, perHour int) error
+	EnqueueOntologyGeneration(ctx context.Context, gen *model.OntologyGeneration, perHour model.Cap) error
 	CreateOntologyPlan(ctx context.Context, p *model.OntologyPlan) error
 	UpdateOntologyPlan(ctx context.Context, edit model.OntologyPlanEdit) (*model.OntologyPlan, error)
 	AdvanceOntologyPlan(ctx context.Context, args model.AdvanceArgs) (*model.OntologyPlan, error)
 	ExpireOntologyPlans(ctx context.Context, now time.Time) (int, error)
 	VerifySubgraph(ctx context.Context, r *model.OntologySubgraphReview) error
 	SetOntologyGenerationTitle(ctx context.Context, id, title string) error
-	ClaimOntologyGeneration(ctx context.Context, workerID string, lease time.Duration, lane model.OntologyGenerationLane) (*model.OntologyGeneration, error)
+	ClaimOntologyGeneration(ctx context.Context, workerID string, lease time.Duration, lane model.OntologyGenerationLane, maxRunning int) (*model.OntologyGeneration, error)
 	SetOntologyGenerationProgress(ctx context.Context, id, workerID string, progress model.OntologyGenerationProgress) error
 	RenewOntologyGenerationLease(ctx context.Context, id, workerID string, lease time.Duration) error
 	FinishOntologyGeneration(ctx context.Context, id, workerID string, outcome model.OntologyGenerationOutcome) error
@@ -594,7 +619,7 @@ type Store interface {
 	ChargeFoundryReviewAdvice(ctx context.Context, workspaceID string, usdMicros int64) error
 	DrawFoundryHeldClaim(ctx context.Context, loadID string, seq, band int) (bool, error)
 	InsertFoundryReviewQuoteDraw(ctx context.Context, d model.FoundryReviewDraw) error
-	CreateFoundryDocumentSet(ctx context.Context, set *model.FoundryDocumentSet, max int) error
+	CreateFoundryDocumentSet(ctx context.Context, set *model.FoundryDocumentSet, max model.Cap) error
 	UpdateFoundryDocumentSet(ctx context.Context, workspaceID, id string, update model.FoundryDocumentSetUpdate) error
 	DeleteFoundryDocumentSet(ctx context.Context, workspaceID, id string) error
 	CreateFoundryDocument(ctx context.Context, d *model.FoundryDocument, limit model.FoundryDocumentCap) (*model.FoundryDocument, bool, error)
@@ -614,6 +639,7 @@ type Store interface {
 	ListFoundryRebuilds(ctx context.Context, before time.Time, afterID string, limit int) ([]*model.FoundryOntology, error)
 	QueueFoundryReread(ctx context.Context, workspaceID, ontologyID string, classes []string, job *model.FoundryGraphJob,
 		budget model.FoundryGraphBudget, now time.Time) (bool, error)
+	QueueFoundryAllowanceWake(ctx context.Context, workspaceID, ontologyID, jobID string, budget model.FoundryGraphBudget) (bool, error)
 	OweFoundryRefreshes(ctx context.Context, workspaceID, connectorID, syncID string, tables []string, refreshEvery time.Duration) error
 	UpdateFoundryOntologySettings(ctx context.Context, workspaceID, id string, name *string, autoRefresh *bool) error
 	SetFoundryOntologyAutoRefresh(ctx context.Context, workspaceID, id string, on bool) error
@@ -631,8 +657,8 @@ type Store interface {
 	RetryFoundryLoad(ctx context.Context, job *model.FoundryGraphJob) error
 	DeleteFoundryLoad(ctx context.Context, workspaceID, ontologyID, loadID, deleteJobID string) error
 	CancelFoundryLoad(ctx context.Context, workspaceID, ontologyID, loadID, deleteJobID string) error
-	ClaimFoundryGraphJob(ctx context.Context, workerID string, lease time.Duration) (*model.FoundryGraphJob, error)
-	FoundryGraphJobWaiting(ctx context.Context, waited time.Duration) (bool, error)
+	ClaimFoundryGraphJob(ctx context.Context, workerID string, lease time.Duration, maxRunning int) (*model.FoundryGraphJob, error)
+	FoundryGraphJobWaiting(ctx context.Context, waited time.Duration, maxRunning int) (bool, error)
 	RenewFoundryGraphJobLease(ctx context.Context, id, workerID string, lease time.Duration) error
 	UpdateFoundryGraphJob(ctx context.Context, id, workerID string, update model.FoundryGraphJobUpdate) error
 	RecordFoundryDocumentExtraction(ctx context.Context, jobID, workerID string, e *model.FoundryDocumentExtraction, keepExisting bool) error
@@ -688,7 +714,7 @@ type Store interface {
 	HaltFoundryEnrichmentProvider(ctx context.Context, provider string, until time.Time, code string) error
 	ClearFoundryEnrichmentFiles(ctx context.Context, sweep model.FoundryEnrichmentSweep) error
 	AdvanceFoundryEnrichmentPurge(ctx context.Context, ontologyID string, load *model.FoundryGraphJob, nextJobID string, retryAfter time.Duration, maxAttempts int) (model.FoundryEnrichmentPurgeStep, error)
-	CreateFoundryAIConfig(ctx context.Context, c *model.FoundryAIConfig, perHour int) error
+	CreateFoundryAIConfig(ctx context.Context, c *model.FoundryAIConfig, perHour model.Cap) error
 	ClaimFoundryAIProbe(ctx context.Context, owner string, lease time.Duration, maxAttempts int) (*model.FoundryAIConfig, error)
 	ReleaseFoundryAIProbe(ctx context.Context, configID, owner string, maxAttempts int) error
 	ReturnFoundryAIProbe(ctx context.Context, configID, owner string) error
@@ -700,6 +726,7 @@ type Store interface {
 	DiscoverFoundryOntologyReady(ctx context.Context, since time.Time, limit int, newID func() string) (int, error)
 	DiscoverFoundryOntologyQuestions(ctx context.Context, since time.Time, limit int, newID func() string) (int, error)
 	DiscoverFoundrySampleFollowUps(ctx context.Context, from, to time.Time, limit int, newID func() string) (int, error)
+	QueueFoundryPlanEmail(ctx context.Context, id string, e model.FoundryPlanEmail) (bool, error)
 	ClaimFoundryNotification(ctx context.Context, token string, lease time.Duration) (*model.FoundryNotification, error)
 	FinishFoundryNotification(ctx context.Context, id, token string, outcome model.FoundryNotificationOutcome) error
 
@@ -721,7 +748,7 @@ type Store interface {
 	PublishFoundryHealRun(ctx context.Context, p model.FoundryHealPublish) error
 
 	// Foundry workflows (foundry_workflows.go)
-	CreateFoundryWorkflow(ctx context.Context, w *model.FoundryWorkflow) error
+	CreateFoundryWorkflow(ctx context.Context, w *model.FoundryWorkflow, max model.Cap) error
 	DeleteFoundryWorkflow(ctx context.Context, ontologyID, id string) error
 	StartFoundryWorkflowRun(ctx context.Context, r *model.FoundryWorkflowRun) error
 	FinishFoundryWorkflowRun(ctx context.Context, id string, input *string, output string, assess bool) error
@@ -732,7 +759,7 @@ type Store interface {
 	FinishFoundryWorkflowRunAssessment(ctx context.Context, runID, owner string, o model.FoundryWorkflowAssessmentOutcome) error
 	// Automations' workflows: Foundry's own, made and run as automations use
 	// ontologies (foundry_automation_workflows.go)
-	EnsureFoundryAutomationWorkflow(ctx context.Context, workspaceID, automationID, ontologyID string) (*model.FoundryWorkflow, error)
+	EnsureFoundryAutomationWorkflow(ctx context.Context, workspaceID, automationID, ontologyID string, max model.Cap) (*model.FoundryWorkflow, error)
 	StartFoundryAutomationWorkflowRun(ctx context.Context, start model.FoundryAutomationWorkflowStart) (*model.FoundryWorkflowRun, error)
 
 	// The Assistant: a person's sends and clicks, and the
@@ -742,10 +769,11 @@ type Store interface {
 	DeleteFoundryAgentThread(ctx context.Context, workspaceID string, principal model.FoundryAgentPrincipal, id string) error
 	RecordFoundryAgentThreadGrants(ctx context.Context, workspaceID, id string, granted *model.FoundryAgentThreadGrants) error
 	MarkFoundryAgentThreadSlackSearched(ctx context.Context, workspaceID, id string) error
+	MarkFoundryAgentThreadMailRead(ctx context.Context, workspaceID, id, accountID string) error
 	// How a person keeps their threads: pins, groups, settle marks and
 	// auto-settle (foundry_agent_organize.go)
 	UpdateFoundryAgentThread(ctx context.Context, workspaceID, userID, id string, change model.FoundryAgentThreadChange) (*model.FoundryAgentThread, error)
-	CreateFoundryAgentThreadGroup(ctx context.Context, g *model.FoundryAgentThreadGroup, limit int) (*model.FoundryAgentThreadGroup, error)
+	CreateFoundryAgentThreadGroup(ctx context.Context, g *model.FoundryAgentThreadGroup, limit model.Cap) (*model.FoundryAgentThreadGroup, error)
 	RenameFoundryAgentThreadGroup(ctx context.Context, workspaceID, userID, id, name string) (*model.FoundryAgentThreadGroup, error)
 	DeleteFoundryAgentThreadGroup(ctx context.Context, workspaceID, userID, id string) error
 	SetFoundryAgentThreadAutoSettle(ctx context.Context, workspaceID, userID string, setting model.FoundryThreadAutoSettle) error
@@ -782,6 +810,33 @@ type Store interface {
 	DismissFoundryAgentProposal(ctx context.Context, workspaceID, id, deciderID string) (*model.FoundryAgentAction, error)
 	RefreshFoundryAgentAction(ctx context.Context, workspaceID, userID, id, payloadHash string, display json.RawMessage, confirmationID string,
 		sealed []byte, keyID string, expiresAt time.Time) (*model.FoundryAgentAction, error)
+
+	// Each person's own Gmail sign-in: its OAuth states, its end, and the
+	// erasing of the Founder threads that read mail (foundry_gmail.go)
+	CreateFoundryGmailState(ctx context.Context, st *model.GmailState, ttl time.Duration) error
+	SpendFoundryGmailState(ctx context.Context, workspaceID, userID, stateHash string) (*model.GmailState, error)
+	ConnectFoundryGmail(ctx context.Context, c model.GmailConnection, seal func(id string) (model.GmailLive, error)) (stored, replaced *model.GmailAccount, err error)
+	EndFoundryGmailAccount(ctx context.Context, a *model.GmailAccount) error
+	EndFoundryGmailSending(ctx context.Context, a *model.GmailAccount) error
+	RemoveFoundryGmailAccount(ctx context.Context, workspaceID, userID string) (*model.GmailAccount, error)
+	SweepFoundryGmail(ctx context.Context, limit int) (int, error)
+	// What Google asks a person before a read: a turn asks it, and the
+	// answers turn takes it (CreateFoundryAgentTurn keeps the answers).
+	AskFoundryGmail(ctx context.Context, workerID string, approval model.GmailApproval, messages []model.FoundryAgentMessage, keep int) error
+	TakeFoundryGmailApproval(ctx context.Context, turnID, workerID string) (*model.GmailApproval, error)
+	// The emails Founder drafts: its turn writes them, and a Send of their
+	// person's holds one until it ends (foundry_gmail_drafts.go).
+	CreateFoundryGmailDraft(ctx context.Context, workerID string, w model.GmailDraftWrite) (*model.GmailDraft, error)
+	RedraftFoundryGmailDraft(ctx context.Context, workerID string, w model.GmailDraftWrite) (*model.GmailDraft, error)
+	StartFoundryGmailSend(ctx context.Context, workspaceID, userID, id string,
+		email func(held *model.GmailDraft) (sealed model.GmailSealed, changed bool, err error)) (held, sending *model.GmailDraft, err error)
+	KeepFoundryGmailDraftID(ctx context.Context, id string, started time.Time, googleID string) error
+	EndFoundryGmailSend(ctx context.Context, id string, started time.Time, end model.GmailSendEnd) error
+	CloseFoundryGmailDraft(ctx context.Context, workspaceID, userID, id string,
+		email func(held *model.GmailDraft) (model.GmailSealed, error)) (*model.GmailDraft, error)
+	// PurgeFoundryGmail deletes a deleted workspace's Gmail sign-ins; its
+	// host calls it when it deletes the workspace.
+	PurgeFoundryGmail(ctx context.Context, workspaceID string) error
 
 	// Helix Foundry for Slack: installs and their OAuth states, links, the
 	// Founder threads Slack threads continue, intake and replies under
@@ -877,10 +932,10 @@ type Store interface {
 	FlipSlackAppConnector(ctx context.Context, workspaceID, connectorID string, staged, flipped json.RawMessage, sealed []byte, keyID string) error
 
 	// Dashboards and their public snapshots (foundry_dashboards.go)
-	CreateFoundryDashboard(ctx context.Context, d *model.FoundryDashboard, max int) error
+	CreateFoundryDashboard(ctx context.Context, d *model.FoundryDashboard, max model.Cap) error
 	UpdateFoundryDashboard(ctx context.Context, workspaceID, id string, editor model.FoundryDashboardEditor, expected int64,
 		u model.FoundryDashboardUpdate) error
-	SetFoundryDashboardPinned(ctx context.Context, workspaceID, id, userID string, expected int64, pinned bool, maxPinned int) error
+	SetFoundryDashboardPinned(ctx context.Context, workspaceID, id, userID string, expected int64, pinned bool, maxPinned model.Cap) error
 	DeleteFoundryDashboard(ctx context.Context, workspaceID, id string, editor model.FoundryDashboardEditor) error
 	PublishFoundryDashboard(ctx context.Context, share *model.FoundryDashboardShare, expiry model.FoundryDashboardLinkExpiry) (
 		*model.FoundryDashboardShare, error)
@@ -897,7 +952,7 @@ type Store interface {
 
 	// Automations: people's edits, approvals and runs by hand, and the
 	// foundry-automation-worker's fires and runs (foundry_automations.go)
-	CreateFoundryAutomation(ctx context.Context, a *model.FoundryAutomation, max int) error
+	CreateFoundryAutomation(ctx context.Context, a *model.FoundryAutomation, max model.Cap) error
 	UpdateFoundryAutomation(ctx context.Context, workspaceID, id, ownerUserID string, expected int64, u model.FoundryAutomationUpdate) (*model.FoundryAutomation, error)
 	ApproveFoundryAutomation(ctx context.Context, workspaceID, id, ownerUserID string, expected int64, next *time.Time) (*model.FoundryAutomation, error)
 	PauseFoundryAutomation(ctx context.Context, workspaceID, id string, by model.FoundryAutomationActor) (*model.FoundryAutomation, error)
@@ -915,18 +970,19 @@ type Store interface {
 	ClaimFoundryAutomationRun(ctx context.Context, workerID string, lease time.Duration) (*model.FoundryAutomationRun, error)
 	RenewFoundryAutomationRunLease(ctx context.Context, id, workerID string, lease time.Duration) error
 	StartFoundryAutomationNode(ctx context.Context, runID, workerID, nodeID string, status model.FoundryAutomationNodeStatus) error
+	PutBackFoundryAutomationNode(ctx context.Context, runID, workerID, nodeID string) error
 	StartFoundryAutomationAssistant(ctx context.Context, runID, workerID, nodeID string, thread *model.FoundryAgentThread, turn *model.FoundryAgentTurn) error
 	EndFoundryAutomationNode(ctx context.Context, runID, workerID, nodeID string, end model.FoundryAutomationNodeEnd) error
 	AwaitFoundryAutomationJob(ctx context.Context, runID, workerID, nodeID string, job model.FoundryAutomationJob, output json.RawMessage) error
 	MarkFoundryAutomationCause(ctx context.Context, runID string, job model.FoundryAutomationJob) error
-	YieldFoundryAutomationRun(ctx context.Context, id, workerID string, at time.Time) error
+	YieldFoundryAutomationRun(ctx context.Context, id, workerID string, at time.Time, why string) error
 	RetryFoundryAutomationRun(ctx context.Context, id, workerID string, at time.Time, why string) error
 	FinishFoundryAutomationRun(ctx context.Context, id, workerID string, end model.FoundryAutomationRunEnd) error
 	PruneFoundryAutomationRuns(ctx context.Context, before time.Time) (int, error)
 
 	// Suggestions for a new automation: queued by reads, written by the
 	// Assistant's worker under a lease.
-	QueueFoundryAutomationSuggestions(ctx context.Context, workspaceID, ontologyID, versionID string, questions []string, perHour int,
+	QueueFoundryAutomationSuggestions(ctx context.Context, workspaceID, ontologyID, versionID string, questions []string, perHour model.Cap,
 		retryAfter time.Duration) (*model.FoundryAutomationSuggestions, error)
 	ClaimFoundryAutomationSuggestions(ctx context.Context, workerID string, lease time.Duration) (*model.FoundryAutomationSuggestions, error)
 	RenewFoundryAutomationSuggestionsLease(ctx context.Context, ontologyID, versionID, workerID string, lease time.Duration) error
@@ -935,7 +991,7 @@ type Store interface {
 
 	// Company research for a new ontology's goal (foundry_company_research.go):
 	// each model call started under its limits, then finished with its spend.
-	CheckFoundryCompanyResearchHour(ctx context.Context, userID string, perUserPerHour int) error
+	CheckFoundryCompanyResearchHour(ctx context.Context, userID string, perUserPerHour model.Cap) error
 	StartFoundryCompanyResearch(ctx context.Context, r *model.FoundryCompanyResearch, limits model.FoundryCompanyResearchLimits) error
 	FinishFoundryCompanyResearch(ctx context.Context, workspaceID, id string, result json.RawMessage, spend model.FoundryCompanyResearchSpend) error
 
@@ -944,6 +1000,12 @@ type Store interface {
 	AppendFoundryAuditEvent(ctx context.Context, ev audit.Event) error
 	SweepFoundryAuditEvents(ctx context.Context, before time.Time, perWorkspace int) (int, error)
 	PurgeDeletedWorkspacesAudit(ctx context.Context, batch int) (int, error)
+
+	// The ledger of what AI work costs (foundry_ai_spend.go): an attempt
+	// opened under its workspace's limit, then reported on by its id.
+	OpenFoundryAISpend(ctx context.Context, a model.AISpend, limit *model.AILimit) (grantMicros int64, err error)
+	RecordFoundryAISpend(ctx context.Context, id string, usdMicros int64) error
+	CloseFoundryAISpend(ctx context.Context, id string, usdMicros int64) error
 }
 
 // mysqlDB is the MySQL Store. db is the pool, or the transaction inside
@@ -967,6 +1029,17 @@ func InTx(tx Executor, workspaces Workspaces) Store {
 }
 
 var _ Store = (*mysqlDB)(nil)
+
+// planEnded is why a question or a turn that waited ended without running:
+// its workspace may start no work (Workspaces.Stopped).
+const planEnded = "the workspace's Foundry plan ended before this ran"
+
+// workStopped reports whether workspaceID may start no work
+// (Workspaces.Stopped).
+func (s *mysqlDB) workStopped(ctx context.Context, workspaceID string) (stopped bool, err error) {
+	err = s.db.QueryRowContext(ctx, `SELECT `+s.workspaces.Stopped("w.id")+` FROM `+s.workspaces.Table()+` w WHERE w.id=?`, workspaceID).Scan(&stopped)
+	return stopped, err
+}
 
 // withTx is WithTx for the store's own methods: fn gets the transaction's
 // *mysqlDB, so it reaches the unexported helpers. Like WithTx, it is refused

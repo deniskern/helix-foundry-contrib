@@ -24,6 +24,8 @@ import (
 	"github.com/helixdb/helix-foundry/backend/agent"
 	"github.com/helixdb/helix-foundry/backend/agent/llm"
 	"github.com/helixdb/helix-foundry/backend/config"
+	"github.com/helixdb/helix-foundry/backend/gmail"
+	"github.com/helixdb/helix-foundry/backend/gmail/gmailuser"
 	"github.com/helixdb/helix-foundry/backend/host/ports"
 	"github.com/helixdb/helix-foundry/backend/integration"
 	"github.com/helixdb/helix-foundry/backend/pkg/id"
@@ -35,6 +37,7 @@ import (
 	foundrystore "github.com/helixdb/helix-foundry/backend/store"
 	"github.com/helixdb/helix-foundry/backend/store/model"
 	"github.com/helixdb/helix-foundry/backend/workspace/ai"
+	"github.com/helixdb/helix-foundry/backend/workspace/allowance"
 )
 
 const Name = "foundry-agent-worker"
@@ -48,6 +51,10 @@ const (
 	// wakeEvery is how often it wakes threads whose held messages a click
 	// that never finished left waiting.
 	wakeEvery = 30 * time.Second
+	// sweepMailEvery is how often it erases threads that read Gmail, at most
+	// maxSweptMail each time.
+	sweepMailEvery = time.Minute
+	maxSweptMail   = 100
 )
 
 type Deps struct {
@@ -66,7 +73,8 @@ type Deps struct {
 	Databases ports.Databases `optional:"true"`
 	// People says who is still a member of a workspace, which Founder's
 	// search of Slack as a person asks each time (foundry.slack.user_search);
-	// required while that is on.
+	// required while that is on. So does its reading of their Gmail
+	// (foundry.gmail).
 	People ports.People `optional:"true"`
 }
 
@@ -86,22 +94,31 @@ type runner interface {
 type Task struct {
 	deps Deps
 	cfg  config.AssistantConfig
-	// automations is foundry.automations: its budget and running cap bound
-	// automations' turns.
-	automations config.AutomationsConfig
-	queue       turnQueue
-	runner      runner
-	workerID    string
-	now         func() time.Time
-	worker      kit.Worker
-	slots       chan struct{}
-	running     sync.WaitGroup
+	// limits is the foundry block as it holds at a moment
+	// (config.Config.FoundryAt): foundry.agent's budget and caps bound
+	// people's turns, and foundry.automations' automations'.
+	limits   func(now time.Time) config.Foundry
+	queue    turnQueue
+	runner   runner
+	workerID string
+	now      func() time.Time
+	worker   kit.Worker
+	slots    chan struct{}
+	running  sync.WaitGroup
 	// suggestions writes suggestions for new automations, beside the turns.
 	suggestions *suggester
 	// titles titles a chat once its first turn ends done.
 	titles titler
 	// held wakes threads whose held messages wait on a click that stopped.
 	held heldWaker
+	// mail erases the threads that read a person's Gmail once their sign-in
+	// is gone or 30 days have passed; nil without a store.
+	mail mailSweeper
+}
+
+// mailSweeper erases what of Founder's reading of Gmail is due; the store.
+type mailSweeper interface {
+	SweepFoundryGmail(ctx context.Context, limit int) (int, error)
 }
 
 // heldWaker queues the held messages of threads a click that never
@@ -117,8 +134,12 @@ type titler interface {
 
 func New(d Deps) (*Task, error) {
 	cfg := d.Cfg.Foundry.Agent
-	t := &Task{deps: d, cfg: cfg, automations: d.Cfg.Foundry.Automations, workerID: id.NewWorkerID(), now: time.Now,
+	t := &Task{deps: d, cfg: cfg, limits: d.Cfg.FoundryAt, workerID: id.NewWorkerID(), now: time.Now,
 		slots: make(chan struct{}, max(cfg.Concurrency, 1))}
+	if d.DB != nil {
+		// Whether or not Founder or Gmail is on: what they left is still due.
+		t.mail = d.DB
+	}
 	if !cfg.Enabled {
 		return t, nil
 	}
@@ -134,12 +155,15 @@ func New(d Deps) (*Task, error) {
 		return nil, fmt.Errorf("foundry-agent-worker: %w", err)
 	}
 	t.queue, t.held = d.DB, d.DB
-	t.suggestions = &suggester{db: d.DB, ai: resolver, models: llm.NewFor, catalog: catalog, monthly: cfg.MonthlyMicros(),
+	meter := allowance.NewMeter(d.Cfg.Billing, d.DB, resolver.Plans)
+	monthly := func(now time.Time) model.Cap { return d.Cfg.FoundryAt(now).Agent.MonthlyMicros() }
+	t.suggestions = &suggester{db: d.DB, ai: resolver, models: llm.NewFor, catalog: catalog, meter: meter, monthly: monthly,
 		workerID: t.workerID, now: time.Now, writers: suggestionWriters, retryWait: suggestionRetryWait}
-	t.titles = &agent.Titler{DB: d.DB, AI: resolver, Models: llm.NewFor, Catalog: catalog, Monthly: cfg.MonthlyMicros(), Now: time.Now}
+	t.titles = &agent.Titler{DB: d.DB, AI: resolver, Models: llm.NewFor, Catalog: catalog, Meter: meter, Monthly: monthly, Now: time.Now}
 	runner := &agent.Runner{
-		DB: d.DB, Sessions: d.Sessions, AI: resolver, Models: llm.New, Catalog: catalog, Keys: resolver.Keyring, Databases: d.Databases,
+		DB: d.DB, Sessions: d.Sessions, AI: resolver, Models: llm.New, Catalog: catalog, Meter: meter, Keys: resolver.Keyring, Databases: d.Databases,
 		Cfg: cfg, WorkerID: t.workerID, Now: time.Now, ProposalTTL: d.Cfg.Foundry.Slack.Bot.ProposalTTL,
+		MaxWorkflows: d.Cfg.Host.Hold(model.FoundryWorkflowsMax),
 	}
 	if slackCfg := d.Cfg.Foundry.Slack; slackCfg.Enabled && slackCfg.UserSearch != config.SlackUserSearchOff {
 		api, err := slack.ParseSearchAPI(string(slackCfg.UserSearch))
@@ -161,6 +185,12 @@ func New(d Deps) (*Task, error) {
 		}
 		runner.SlackSearch = slackuser.Search{DB: d.DB, People: d.People, Keys: resolver.Keyring, Slack: client, API: api}
 	}
+	if g := d.Cfg.Foundry.Gmail; g.On() {
+		if d.People == nil || resolver.Keyring == nil {
+			return nil, errors.New("foundry-agent-worker: foundry.gmail needs the host's people and the connectors' keyring")
+		}
+		runner.Mail = gmailuser.Mail{Workspaces: g, DB: d.DB, People: d.People, Keys: resolver.Keyring, Google: gmail.New(g.ClientID, g.ClientSecret, g.SiteURL)}
+	}
 	t.runner = runner
 	return t, nil
 }
@@ -170,9 +200,15 @@ func (t *Task) Name() string { return Name }
 // Start claims turns every PollInterval while it has a free slot, and, on
 // ticks of their own, writes due automation suggestions, a few at a time,
 // and wakes threads whose held messages a stopped click left waiting
-// (wakeHeld); off, it only serves its health listener.
+// (wakeHeld); off, it only serves its health listener. On or off, it erases
+// what of Founder's reading of Gmail is due (sweepMail).
 func (t *Task) Start(ctx context.Context) error {
 	return t.worker.Run(ctx, Name, t.cfg.HTTP.Listen, t.deps.Health, t.deps.Logger, func(ctx context.Context) error {
+		var sweeping sync.WaitGroup
+		defer sweeping.Wait()
+		if t.mail != nil {
+			sweeping.Go(func() { kit.Tick(ctx, sweepMailEvery, t.sweepMail) })
+		}
 		if !t.cfg.Enabled {
 			<-ctx.Done()
 			return nil
@@ -200,10 +236,11 @@ func (t *Task) Stop(ctx context.Context) error {
 func (t *Task) claim() model.FoundryAgentClaim {
 	now := t.now().UTC()
 	since := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC)
-	automations := t.automations
+	foundry := t.limits(now)
+	agents, automations := foundry.Agent, foundry.Automations
 	return model.FoundryAgentClaim{
 		Runtime: model.FoundryAgentRuntimeAPI, Lease: t.cfg.Lease, Defer: t.cfg.Defer,
-		Limits:      model.FoundryAgentLimits{Since: since, CapMicros: t.cfg.MonthlyMicros(), PerHour: t.cfg.PerHour, Running: t.cfg.MaxRunning},
+		Limits:      model.FoundryAgentLimits{Since: since, CapMicros: agents.MonthlyMicros(), PerHour: agents.PerHour, Running: agents.MaxRunning},
 		Automations: model.FoundryAgentLimits{Since: since, CapMicros: automations.MonthlyMicros(), Running: automations.MaxRunning},
 	}
 }
@@ -214,6 +251,19 @@ func (t *Task) claim() model.FoundryAgentClaim {
 func (t *Task) wakeHeld(ctx context.Context) {
 	if _, err := t.held.WakeHeldFoundryAgentThreads(ctx, t.now().Add(-model.FoundryAgentExecutingFor)); err != nil {
 		log.From(ctx).Error("wake held agent threads failed", "err", err)
+	}
+}
+
+// sweepMail erases the threads that read a person's Gmail and are due, whose
+// sign-in is gone or that first read it 30 days ago, and the sign-ins that
+// ended a week ago.
+func (t *Task) sweepMail(ctx context.Context) {
+	erased, err := t.mail.SweepFoundryGmail(ctx, maxSweptMail)
+	if erased > 0 {
+		log.From(ctx).Info("erased threads that read Gmail", "threads", erased)
+	}
+	if err != nil {
+		log.From(ctx).Error("erasing threads that read Gmail failed", "err", err)
 	}
 }
 
@@ -262,24 +312,29 @@ func (t *Task) process(ctx context.Context, turn *model.FoundryAgentTurn) {
 			t.running.Go(func() { t.titles.Write(ctx, turn) })
 		}
 	default:
-		t.fail(ctx, turn, spent, err, ctx.Err() != nil)
+		t.fail(ctx, turn, a, spent, err, ctx.Err() != nil)
 	}
 }
 
 // fail settles an attempt that failed: for good when its failure is
 // permanent or its attempts are spent, after it says why; else a retry, which
-// gives its attempt back when the worker is stopping.
-func (t *Task) fail(ctx context.Context, turn *model.FoundryAgentTurn, spent model.FoundryAgentTurnOutcome, err error, stopping bool) {
+// gives its attempt back when the worker is stopping or the failure is
+// Uncounted, after the failure's own wait when it has one. The error of a turn whose
+// thread read mail, or that may draft an email, is logged by its class (agent.LogError).
+func (t *Task) fail(ctx context.Context, turn *model.FoundryAgentTurn, a *agent.Attempt, spent model.FoundryAgentTurnOutcome, err error, stopping bool) {
 	var f *agent.Failure
 	if !errors.As(err, &f) {
 		f = &agent.Failure{Message: "Founder couldn't finish; Helix will retry", Err: err}
 	}
+	if a.MailRead || a.MailDrafts {
+		err = agent.LogError(err)
+	}
 	log.From(ctx).Warn("agent turn attempt failed", "permanent", f.Permanent, "stopping", stopping, "err", err)
-	retryAt := t.now().Add(t.cfg.RetryBackoff)
+	retryAt := t.now().Add(cmp.Or(f.After, t.cfg.RetryBackoff))
 	switch {
 	case f.Permanent:
 		t.end(ctx, turn, spent, f.Message)
-	case stopping:
+	case stopping || f.Uncounted:
 		spent.Status, spent.RetryAt, spent.Uncounted, spent.Error = model.FoundryAgentTurnQueued, &retryAt, true, f.Message
 		t.settle(ctx, turn, spent)
 	case turn.Attempts < t.cfg.MaxAttempts:

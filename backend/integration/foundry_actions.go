@@ -52,22 +52,11 @@ const (
 	maxFoundrySlugStem = 56
 )
 
-// FoundryNoHelixSubscription refuses create_ontology's new database in a Workspace whose Helix
-// subscription the backend's gate refuses: at prepare, from the host's Directory.AuthorizeCreate,
-// and at Execute, from CreateTenant, should it lapse in between. lapse is model.WorkspaceSubscription.Lapse's word for why ("" when the
-// backend didn't say). Only a Workspace with none may get one from Foundry, whose wizard gives
-// a Foundry Workspace its free plan; one that lapsed is settled in the Helix dashboard.
-func FoundryNoHelixSubscription(lapse string) string {
-	otherwise := "; or create the ontology on a database the workspace already has, with target tenant:<id>"
-	if lapse == "none" {
-		return "the workspace needs a Helix subscription for a new database on the shared cluster: open Foundry or the Helix dashboard to get one" + otherwise
-	}
-	if lapse != "" {
-		lapse = " (" + lapse + ")"
-	}
-	return "the workspace's Helix subscription isn't active" + lapse + ", and a new database on the shared cluster needs one that is: " +
-		"an owner or admin settles it or chooses a plan in the Helix dashboard" + otherwise
-}
+// NoNewDatabase refuses create_ontology's new database in a Workspace Helix makes none for: at
+// prepare, from the host's Directory.AuthorizeCreate, and at Execute, from CreateTenant, should
+// that change in between.
+const NoNewDatabase = "Foundry couldn't make a new database for this workspace: contact Helix, " +
+	"or create the ontology on a database the workspace already has, with target tenant:<id>"
 
 // foundrySlugPattern is a slug as the website makes one: lowercase letters and digits in runs
 // joined by single dashes.
@@ -183,7 +172,7 @@ type CompleteFoundryUploadOutput struct {
 // FoundryDocumentReadOutput is one ontology's take on an uploaded or moved document.
 type FoundryDocumentReadOutput struct {
 	OntologyID string `json:"ontology_id"`
-	Outcome    string `json:"outcome" jsonschema:"queued (an extract will read it), owed (the job running now reads it, or its end queues the extract that does), no_budget (the month's extraction budget is spent; the next load reads it), held (the current load already has it), skipped (the caller may not write that ontology's database) or reading (a PDF whose text is still being read: the load holds it and reads it once the read ends)."`
+	Outcome    string `json:"outcome" jsonschema:"queued (an extract will read it), owed (the job running now reads it, or its end queues the extract that does), no_budget (the AI for reading it is used up for now; the next load reads it), held (the current load already has it), skipped (the caller may not write that ontology's database) or reading (a PDF whose text is still being read: the load holds it and reads it once the read ends)."`
 }
 
 // FoundryDocumentReadsOutput is a moved document and what each ontology did with it.
@@ -308,7 +297,7 @@ func (s *Service) CompleteFoundryUpload(
 	if err != nil {
 		return CompleteFoundryUploadOutput{}, 0, FoundryError(err)
 	}
-	return CompleteFoundryUploadOutput{ContentTrust: contentTrustUntrusted, Document: FoundryDocument(response.GetDocument()),
+	return CompleteFoundryUploadOutput{ContentTrust: contentTrustUntrusted, Document: s.FoundryDocument(response.GetDocument()),
 		Reads: FoundryDocumentReads(response.GetReads())}, 1, nil
 }
 

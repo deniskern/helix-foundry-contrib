@@ -1,9 +1,13 @@
 package foundryagentworker
 
 import (
+	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -17,10 +21,12 @@ import (
 	"github.com/helixdb/helix-foundry/backend/config"
 	"github.com/helixdb/helix-foundry/backend/host/ports"
 	"github.com/helixdb/helix-foundry/backend/integration"
+	"github.com/helixdb/helix-foundry/backend/pkg/log"
 	"github.com/helixdb/helix-foundry/backend/slack"
 	"github.com/helixdb/helix-foundry/backend/slack/slackuser"
 	foundrystore "github.com/helixdb/helix-foundry/backend/store"
 	"github.com/helixdb/helix-foundry/backend/store/model"
+	"github.com/helixdb/helix-foundry/backend/workspace/allowance/allowancetest"
 )
 
 // queue hands out its turns once each and records how they were settled.
@@ -94,9 +100,9 @@ func (w *titles) Write(_ context.Context, turn *model.FoundryAgentTurn) bool {
 
 func newTask(err error) (*Task, *queue) {
 	q := &queue{settled: map[string]model.FoundryAgentTurnOutcome{}, events: map[string][]json.RawMessage{}}
-	cfg := config.Defaults().Foundry.Agent
-	cfg.Enabled = true
-	return &Task{cfg: cfg, automations: config.Defaults().Foundry.Automations, queue: q, runner: fakeRunner{err: err}, workerID: "w1", now: time.Now,
+	foundry := config.Defaults().Foundry
+	foundry.Agent.Enabled = true
+	return &Task{cfg: foundry.Agent, limits: func(time.Time) config.Foundry { return foundry }, queue: q, runner: fakeRunner{err: err}, workerID: "w1", now: time.Now,
 		slots: make(chan struct{}, 2), titles: &titles{}}, q
 }
 
@@ -229,10 +235,12 @@ func TestOffItClaimsNothing(t *testing.T) {
 
 func TestClaimKeepsAutomationsApart(t *testing.T) {
 	task, _ := newTask(nil)
-	task.automations.MonthlyUSD, task.automations.MaxRunning = 7, 1
+	foundry := task.limits(task.now())
+	foundry.Automations.MonthlyUSD, foundry.Automations.MaxRunning = 7, 1
+	task.limits = func(time.Time) config.Foundry { return foundry }
 	claim := task.claim()
 	require.Equal(t, task.cfg.MonthlyMicros(), claim.Limits.CapMicros)
-	require.Equal(t, int64(7_000_000), claim.Automations.CapMicros, "automations' turns spend a budget of their own")
+	require.EqualValues(t, 7_000_000, claim.Automations.CapMicros, "automations' turns spend a budget of their own")
 	require.Equal(t, 1, claim.Automations.Running)
 	require.Equal(t, claim.Limits.Since, claim.Automations.Since)
 }
@@ -306,4 +314,138 @@ func TestNewSearchesSlackOnlyWhenOn(t *testing.T) {
 	task, err = New(d)
 	require.NoError(t, err)
 	assert.Nil(t, task.runner.(*agent.Runner).SlackSearch, "the Slack bot off, its search is too")
+}
+
+// sweeps counts the sweeps of threads that read Gmail.
+type sweeps struct {
+	mu     sync.Mutex
+	limits []int
+	err    error
+	swept  chan struct{}
+}
+
+func (s *sweeps) SweepFoundryGmail(_ context.Context, limit int) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.limits = append(s.limits, limit)
+	select {
+	case s.swept <- struct{}{}:
+	default:
+	}
+	return 1, s.err
+}
+
+// With a workspace on foundry.gmail's list, Founder reads its people's mail as
+// them, which needs the host's people and the connectors' keyring; with none,
+// it reads no one's.
+func TestNewReadsMailOnlyForListedWorkspaces(t *testing.T) {
+	cfg := config.Defaults()
+	cfg.Foundry.Agent.Enabled = true
+	cfg.Foundry.AI.Default = config.AIDefault{Provider: "anthropic", APIKey: "sk-ant-helix-0123456789", Models: config.AIModels{
+		Draft: "claude-opus-5-5", Ask: "claude-sonnet-5-5", Extract: "claude-haiku-5-5", Verify: "claude-sonnet-5-5"}}
+	d := Deps{Cfg: &cfg, DB: foundrystore.Unimplemented{}, Sessions: noSessions{}, People: people{}}
+	task, err := New(d)
+	require.NoError(t, err)
+	assert.Nil(t, task.runner.(*agent.Runner).Mail, "no list is no one")
+
+	cfg.Foundry.Gmail = config.GmailConfig{Workspaces: []string{"ws-1"}, ClientID: "id", ClientSecret: "secret", SiteURL: "https://foundry.example.com"}
+	_, err = New(d)
+	assert.ErrorContains(t, err, "keyring")
+	cfg.Foundry.Connectors.CurrentKeyID = "k1"
+	cfg.Foundry.Connectors.CurrentKey = "MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTIzNDU2Nzg5MDE="
+	d.People = nil
+	_, err = New(d)
+	assert.ErrorContains(t, err, "people")
+	d.People = people{}
+	task, err = New(d)
+	require.NoError(t, err)
+	mail := task.runner.(*agent.Runner).Mail
+	assert.True(t, mail.Offered("ws-1"))
+	assert.False(t, mail.Offered("ws-2"))
+}
+
+// What Founder's reading of mail left is erased whether or not Founder, or
+// Gmail, is on.
+func TestSweepsMailWithFounderOff(t *testing.T) {
+	cfg := config.Defaults()
+	cfg.Foundry.Agent.Enabled = false
+	task, err := New(Deps{Cfg: &cfg, DB: foundrystore.Unimplemented{}})
+	require.NoError(t, err)
+	require.NotNil(t, task.mail, "the store sweeps")
+	s := &sweeps{swept: make(chan struct{}, 1), err: errors.New("down")}
+	task.mail = s
+	task.cfg.HTTP.Listen = "127.0.0.1:0"
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- task.Start(ctx) }()
+	select {
+	case <-s.swept:
+	case <-time.After(10 * time.Second):
+		t.Error("nothing was swept")
+	}
+	cancel()
+	require.NoError(t, task.Stop(context.Background()))
+	<-done
+	assert.Equal(t, maxSweptMail, s.limits[0])
+
+	none, err := New(Deps{Cfg: &cfg})
+	require.NoError(t, err)
+	assert.Nil(t, none.mail, "without a store there is nothing to sweep")
+}
+
+// The failure of a turn whose thread read mail is logged by its class: the
+// provider's words may quote the prompt.
+func TestAMailTurnsFailureIsLoggedByClass(t *testing.T) {
+	failure := &agent.Failure{Message: "The model provider refused Founder's call", Permanent: true, Err: errors.New("invalid prompt: canary-body")}
+	for mailRead, quoted := range map[bool]bool{true: false, false: true} {
+		var lines bytes.Buffer
+		ctx := log.Into(context.Background(), slog.New(slog.NewJSONHandler(&lines, nil)))
+		task, _ := newTask(nil)
+		task.runner = mailRunner{err: failure, mailRead: mailRead}
+		task.process(ctx, &model.FoundryAgentTurn{ID: "turn-1", Attempts: 1})
+		assert.Contains(t, lines.String(), failure.Message)
+		assert.Equal(t, quoted, strings.Contains(lines.String(), "canary-body"), "read mail: %v", mailRead)
+	}
+}
+
+type mailRunner struct {
+	err      error
+	mailRead bool
+}
+
+func (r mailRunner) Run(context.Context, *model.FoundryAgentTurn) (*agent.Attempt, error) {
+	return &agent.Attempt{MailRead: r.mailRead}, r.err
+}
+
+// A failure that says when to try again is tried then, its attempt given
+// back; any other after the worker's own wait.
+func TestAnUncountedFailureWaitsAsLongAsItSays(t *testing.T) {
+	now := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+	for _, after := range []time.Duration{0, 10 * time.Minute} {
+		task, q := newTask(&agent.Failure{Message: "waiting", Uncounted: true, After: after})
+		task.now = func() time.Time { return now }
+		task.process(context.Background(), turn(task.cfg.MaxAttempts))
+		end := q.settled["t1"]
+		require.NotNil(t, end.RetryAt)
+		assert.Equal(t, now.Add(cmp.Or(after, task.cfg.RetryBackoff)), *end.RetryAt)
+		assert.True(t, end.Uncounted)
+	}
+}
+
+// From the day the AI a plan includes decides, people's turns and agents' have
+// no month to spend, and what may run at once stays.
+func TestClaimHasNoMonthOnceTheAllowanceDecides(t *testing.T) {
+	task, _ := newTask(nil)
+	cfg := config.Defaults()
+	cfg.Billing = allowancetest.Billing()
+	cfg.Billing.AllowanceFrom = task.now().Add(time.Hour)
+	task.limits = cfg.FoundryAt
+	before := task.claim()
+	assert.Equal(t, cfg.Foundry.Agent.MonthlyMicros(), before.Limits.CapMicros)
+	task.now = func() time.Time { return cfg.Billing.AllowanceFrom }
+	claim := task.claim()
+	assert.Equal(t, model.NoCap, claim.Limits.CapMicros)
+	assert.Equal(t, model.NoCap, claim.Automations.CapMicros)
+	assert.Equal(t, before.Limits.Running, claim.Limits.Running)
+	assert.Equal(t, before.Limits.PerHour, claim.Limits.PerHour)
 }

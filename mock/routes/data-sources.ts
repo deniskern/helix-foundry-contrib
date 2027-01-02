@@ -106,7 +106,7 @@ import { layout, type Listed } from "./data-files";
 //   lacks fails the test. One containing "bad" is rejected, "noperm" lacks
 //   ads_read, "noaccount" is assigned no ad account (when none is named),
 //   and "devtier" warns of the development access tier; a history start
-//   before the first whole month Meta still serves (37 months) warns. One
+//   before the first whole month Meta still serves (37 months; 13 by hour) warns. One
 //   containing "nopixels" may not read the accounts' pixels (ads_pixels
 //   and ads_pixel_stats unavailable), and a chosen product catalog other
 //   than 4567890123456789 fails the test.
@@ -119,11 +119,13 @@ import { layout, type Listed } from "./data-files";
 //   financial_event_groups and settlement_lines can't be read), one
 //   containing "nobrand" the Brand Analytics role (sales_traffic_daily and
 //   sales_traffic_asin_daily), one containing "noinsights" the Selling
-//   Partner Insights role (seller_feedback and seller_performance), and
+//   Partner Insights role (seller_feedback and seller_performance), one
+//   containing "notax" the Tax Invoicing role (vat_transactions), and
 //   with one containing "nodata" Amazon cancels a returns report (a sync
 //   succeeds and names its period). The optional tables (extraTables) are
-//   listed only once chosen, and replacements is unavailable outside North
-//   America and India. A history start over two years back, or a first read
+//   listed only once chosen; replacements is unavailable outside North
+//   America and India, and vat_transactions outside the stores Amazon
+//   reports VAT for. A history start over two years back, or a first read
 //   longer than a sync attempt, is warned of as the backend warns.
 //   A Triple Whale shop (triple_whale.go) is any shop ID; one containing
 //   "missing" is a store the key's account hasn't connected (HTTP 500) and
@@ -250,7 +252,7 @@ import { layout, type Listed } from "./data-files";
 //   every sync (a new version each time, so each sync reads it again), and
 //   a scan with no text, whose read fails. The fourth, a board pack its
 //   owner keeps viewers from downloading, is left out.
-// - S3 (Pro): every bucket holds the plan's V1 fixture folder (./data-files.ts
+// - S3: every bucket holds the plan's V1 fixture folder (./data-files.ts
 //   lays it out as the WFE does): tables api, customers, events, orders and
 //   products, in eu-west-2, with notes.xlsx and an archived archive/old.csv,
 //   which makes the table archive unavailable. A role ARN containing "untrusted" can't be assumed, one
@@ -260,7 +262,7 @@ import { layout, type Listed } from "./data-files";
 //   in bad-records a sample of events is malformed, so its syncs fail.
 //   `{"s3RoleAccess": false}` turns role access off, as a WFE without the
 //   foundry-connector role has it.
-// - Amazon Redshift (Pro): the Shop database's tables in schema public,
+// - Amazon Redshift: the Shop database's tables in schema public,
 //   with Redshift's column types; another schema holds none the user can
 //   see. A password containing "bad" or "wrong" is refused (the credential,
 //   for good), a database containing "missing" doesn't exist, and a host
@@ -268,9 +270,9 @@ import { layout, type Listed } from "./data-files";
 //   security group). An IAM role takes the s3 kind's setup: one containing
 //   "untrusted" can't be assumed, "open" doesn't require the external ID,
 //   and "nocreds" may not get the database's credentials.
-// - API sources (events, on every plan): no credential and nothing to dial.
+// - API sources (events): no credential and nothing to dial.
 //   Their pieces, fields and syncs are ./event-sources.ts's.
-// - SharePoint Server (on every plan): no credential and nothing to dial;
+// - SharePoint Server: no credential and nothing to dial;
 //   its Helix Gateway pushes (./gateway.ts), and a description is all it
 //   takes.
 
@@ -302,64 +304,61 @@ export type SourceError = Refusal & { message: string; rejected?: true };
 export type MockKind = {
   name: ConnectorKindName;
   displayName: string;
-  requiresPro: boolean;
 };
 // The WFE's catalog, in display order.
 export const kinds: MockKind[] = [
-  { name: "stripe", displayName: "Stripe", requiresPro: false },
-  { name: "workos", displayName: "WorkOS", requiresPro: false },
-  { name: "posthog", displayName: "PostHog", requiresPro: false },
-  { name: "github", displayName: "GitHub", requiresPro: false },
-  { name: "linear", displayName: "Linear", requiresPro: false },
-  { name: "calcom", displayName: "Cal.com", requiresPro: false },
-  { name: "granola", displayName: "Granola", requiresPro: false },
-  { name: "slack", displayName: "Slack", requiresPro: false },
-  { name: "notion", displayName: "Notion", requiresPro: false },
-  { name: "google", displayName: "Google Workspace", requiresPro: false },
-  { name: "databuddy", displayName: "Databuddy", requiresPro: false },
-  { name: "attio", displayName: "Attio", requiresPro: false },
-  { name: "postgres", displayName: "PostgreSQL", requiresPro: true },
-  { name: "mysql", displayName: "MySQL", requiresPro: true },
-  { name: "s3", displayName: "Amazon S3", requiresPro: true },
-  { name: "sqlserver", displayName: "SQL Server", requiresPro: true },
-  { name: "snowflake", displayName: "Snowflake", requiresPro: true },
-  { name: "bigquery", displayName: "BigQuery", requiresPro: true },
-  { name: "clickhouse", displayName: "ClickHouse", requiresPro: true },
-  { name: "mongodb", displayName: "MongoDB", requiresPro: true },
-  { name: "oracle", displayName: "Oracle", requiresPro: true },
-  { name: "redshift", displayName: "Amazon Redshift", requiresPro: true },
-  { name: "databricks", displayName: "Databricks", requiresPro: true },
-  { name: "sap_hana", displayName: "SAP HANA", requiresPro: true },
-  { name: "salesforce", displayName: "Salesforce", requiresPro: false },
-  { name: "atlassian", displayName: "Atlassian", requiresPro: false },
-  { name: "microsoft365", displayName: "Microsoft 365", requiresPro: false },
-  { name: "powerbi", displayName: "Power BI", requiresPro: false },
-  { name: "hubspot", displayName: "HubSpot", requiresPro: false },
-  { name: "convex", displayName: "Convex", requiresPro: true },
-  { name: "shopify", displayName: "Shopify", requiresPro: false },
-  { name: "klaviyo", displayName: "Klaviyo", requiresPro: false },
-  { name: "meta_ads", displayName: "Meta Ads", requiresPro: false },
-  { name: "google_ads", displayName: "Google Ads", requiresPro: false },
-  { name: "microsoft_ads", displayName: "Microsoft Ads", requiresPro: false },
+  { name: "stripe", displayName: "Stripe" },
+  { name: "workos", displayName: "WorkOS" },
+  { name: "posthog", displayName: "PostHog" },
+  { name: "github", displayName: "GitHub" },
+  { name: "linear", displayName: "Linear" },
+  { name: "calcom", displayName: "Cal.com" },
+  { name: "granola", displayName: "Granola" },
+  { name: "slack", displayName: "Slack" },
+  { name: "notion", displayName: "Notion" },
+  { name: "google", displayName: "Google Workspace" },
+  { name: "databuddy", displayName: "Databuddy" },
+  { name: "attio", displayName: "Attio" },
+  { name: "postgres", displayName: "PostgreSQL" },
+  { name: "mysql", displayName: "MySQL" },
+  { name: "s3", displayName: "Amazon S3" },
+  { name: "sqlserver", displayName: "SQL Server" },
+  { name: "snowflake", displayName: "Snowflake" },
+  { name: "bigquery", displayName: "BigQuery" },
+  { name: "clickhouse", displayName: "ClickHouse" },
+  { name: "mongodb", displayName: "MongoDB" },
+  { name: "oracle", displayName: "Oracle" },
+  { name: "redshift", displayName: "Amazon Redshift" },
+  { name: "databricks", displayName: "Databricks" },
+  { name: "sap_hana", displayName: "SAP HANA" },
+  { name: "salesforce", displayName: "Salesforce" },
+  { name: "atlassian", displayName: "Atlassian" },
+  { name: "microsoft365", displayName: "Microsoft 365" },
+  { name: "powerbi", displayName: "Power BI" },
+  { name: "hubspot", displayName: "HubSpot" },
+  { name: "convex", displayName: "Convex" },
+  { name: "shopify", displayName: "Shopify" },
+  { name: "klaviyo", displayName: "Klaviyo" },
+  { name: "meta_ads", displayName: "Meta Ads" },
+  { name: "google_ads", displayName: "Google Ads" },
+  { name: "microsoft_ads", displayName: "Microsoft Ads" },
   {
     name: "amazon_seller",
     displayName: "Amazon Seller Central",
-    requiresPro: false,
   },
-  { name: "triple_whale", displayName: "Triple Whale", requiresPro: false },
-  { name: "paypal", displayName: "PayPal", requiresPro: false },
-  { name: "mollie", displayName: "Mollie", requiresPro: false },
-  { name: "sevdesk", displayName: "sevdesk", requiresPro: false },
-  { name: "dealhub", displayName: "DealHub", requiresPro: false },
-  { name: "apollo", displayName: "Apollo", requiresPro: false },
-  { name: "rest", displayName: "REST API", requiresPro: true },
-  { name: "ebay", displayName: "eBay", requiresPro: false },
-  { name: "clay", displayName: "Clay", requiresPro: false },
-  { name: "events", displayName: "API source", requiresPro: false },
+  { name: "triple_whale", displayName: "Triple Whale" },
+  { name: "paypal", displayName: "PayPal" },
+  { name: "mollie", displayName: "Mollie" },
+  { name: "sevdesk", displayName: "sevdesk" },
+  { name: "dealhub", displayName: "DealHub" },
+  { name: "apollo", displayName: "Apollo" },
+  { name: "rest", displayName: "REST API" },
+  { name: "ebay", displayName: "eBay" },
+  { name: "clay", displayName: "Clay" },
+  { name: "events", displayName: "API source" },
   {
     name: "sharepoint_server",
     displayName: "SharePoint Server",
-    requiresPro: false,
   },
 ];
 /** An API source's description, in characters. */
@@ -2192,7 +2191,7 @@ const googlePdfStream: MockStream = {
   title: "PDFs",
   description:
     "Each PDF of at most 3 MiB that the connection's user can open and download in Drive, as the file itself: " +
-    "its text is read once, page by page, as an uploaded PDF's is (up to 150 pages). A scan with no text layer, or an " +
+    "its text is read once, page by page, as an uploaded PDF's is. A scan with no text layer, or an " +
     "encrypted or damaged PDF, is kept but has no text to read. A larger PDF gets no document, and its files row " +
     "says too_large in document_exclusion.",
   mediaType: "application/pdf",
@@ -3545,7 +3544,7 @@ const m365Streams: MockStream[] = [
     description:
       "Each PDF and Office document (Word, PowerPoint, Excel, RTF and OpenDocument) in the SharePoint sites' document " +
       "libraries, as a PDF: a PDF as it is stored, of at most 3 MiB, and an Office file of at most 50 MiB as Microsoft 365 " +
-      "converts it. Its text is read once, page by page, as an uploaded PDF's is (up to 150 pages).",
+      "converts it. Its text is read once, page by page, as an uploaded PDF's is.",
     mediaType: "application/pdf",
   },
   {
@@ -3931,10 +3930,10 @@ function m365Documents(
             link = `https://contoso.sharepoint.com/${f.drive === "b!mockAdaOneDrive" ? "personal/ada" : "sites/sales"}${f.path}`;
           return {
             externalId: `${f.drive}:${item}`,
-            // microsoft365.go's version: "1|", the item's eTag, its
-            // modified time, then 16 hex digits of a hash of what a text
-            // document shows beside its bytes.
-            version: `1|"{${item}},${i + 2}"|${f.modifiedAt}|${sha(`${name}\0${f.path}\0${f.editor}\0${link}`, 16)}`,
+            // microsoft365.go's version: "1|" ("2|" for a text file), the
+            // item's eTag, its modified time, then 16 hex digits of a hash
+            // of what a text document shows beside its bytes.
+            version: `${f.pages ? 1 : 2}|"{${item}},${i + 2}"|${f.modifiedAt}|${sha(`${name}\0${f.path}\0${f.editor}\0${link}`, 16)}`,
             at: f.modifiedAt,
             title: name,
             url: link,
@@ -4339,8 +4338,8 @@ export function documentStreams(
               .filter((p) => spaces.includes(p.space))
               .map((p) => ({
                 externalId: p.id,
-                // atlassian.go's version: "1|" and the page's version number.
-                version: `1|${p.version}`,
+                // atlassian_confluence.go's version: "3|" and the page's version number.
+                version: `3|${p.version}`,
                 at: p.modifiedAt,
                 title: p.title,
                 url: `${s.atlassian.siteUrl}/wiki/spaces/${p.space}/pages/${p.id}`,
@@ -5695,8 +5694,7 @@ function prepareDatabase(
   ];
   if (c.ca && !c.ca.includes("-----BEGIN CERTIFICATE-----"))
     return invalid("the CA certificate is not a PEM certificate");
-  // The site names cursor columns for SQL Server only, which follows
-  // tables by them; the WFE checks them as Snowflake's.
+  // The WFE checks cursor columns as Snowflake's.
   const cursorColumns: Record<string, string> = {};
   for (const [table, column] of Object.entries(c.cursorColumns || {})) {
     const [t, col] = [table.trim(), column.trim()];
@@ -5783,12 +5781,17 @@ function discoverDatabase(
     return refused(
       "TLS verification failed; check the CA certificate and server name, then test again",
     );
-  const listed =
-    s.schema === DATABASE_DEFAULTS[kind][1]
-      ? databaseTables(s)
-          .map((t) => dbTable(t, kind))
-          .sort((a, b) => a.name.localeCompare(b.name))
-      : [];
+  // Only the default schema holds tables, and a schema without one is refused
+  // (connector/postgres.go, sqlserver.go): never read as an empty source.
+  if (s.schema !== DATABASE_DEFAULTS[kind][1])
+    return refused(
+      kind === "sqlserver"
+        ? `schema ${s.schema} has no table the user may SELECT from; check its name and grant the user SELECT on it (GRANT SELECT ON SCHEMA::[${s.schema}] TO [${s.user}]), then test again`
+        : `schema ${/^[a-z_][a-z0-9_]*$/.test(s.schema!) ? s.schema : `"${s.schema}"`} has no tables; check the schema's name, then test again`,
+    );
+  const listed = databaseTables(s)
+    .map((t) => dbTable(t, kind))
+    .sort((a, b) => a.name.localeCompare(b.name));
   // A SQL Server database whose name contains "partial" lets the login see
   // orders but not SELECT from it.
   const partial = kind === "sqlserver" && s.database!.includes("partial"),
@@ -6010,6 +6013,10 @@ function discoverOracle(
     tables = schemas.includes("SALES")
       ? snowflakeShop.map((t) => dbTable(t, "oracle"))
       : [];
+  if (!tables.length)
+    return refused(
+      `${s.user} can read no table Helix syncs; check the schemas' names, and grant the user SELECT on their tables, then test again`,
+    );
   for (const [table, column] of Object.entries(s.cursorColumns || {})) {
     const t = tables.find((x) => x.name === table),
       type = t?.columns?.find((c) => c.name === column)?.type;
@@ -7347,7 +7354,9 @@ function prepareS3(
   ];
   if (!raw.role === !raw.keys)
     return invalid("choose IAM role or access key access");
-  const base = { bucket, prefix, region, tables };
+  // Unset is a new connection's: an update's keeps the stored choice first.
+  const wholeRecords = raw.wholeRecords !== false,
+    base = { bucket, prefix, region, tables, wholeRecords };
   if (raw.role) {
     if (!s3Setup(workspaceId))
       return invalid(
@@ -7804,7 +7813,7 @@ const shopifyObjects: [
       ["product_variant_id", "product_variants"],
       ["component_variant_id", "product_variants"],
     ],
-    ["product_variant_id", "component_variant_id"],
+    ["product_variant_id", "component_variant_id", "id"],
   ],
   ["inventory_items", 133, []],
   [
@@ -9549,13 +9558,13 @@ const utcDay = (d: Date) => d.toISOString().slice(0, 10);
 
 /**
  * meta_ads.go's metaAdsServedFrom: the first of the first whole month Meta
- * still serves on `today` (37 months back, less 3 days).
+ * still serves on `today` (`months` back, less 3 days).
  */
-function metaAdsServedFrom(today: Date): string {
+function metaAdsServedFrom(today: Date, months: number): string {
   const oldest = new Date(
     Date.UTC(
       today.getUTCFullYear(),
-      today.getUTCMonth() - 37,
+      today.getUTCMonth() - months,
       today.getUTCDate() + 3,
     ),
   );
@@ -9695,11 +9704,17 @@ function discoverMetaAds(
     return refused(
       `the system user can't read product catalog ${missing}; assign it the catalog in Business settings › Data sources › Catalogs and generate its token with the catalog_management permission, or remove the catalog from this connector`,
     );
-  const served = metaAdsServedFrom(new Date()),
+  const served = metaAdsServedFrom(new Date(), 37),
+    hours = metaAdsServedFrom(new Date(), 13),
     warnings = [
       ...((s.historyStart || "") < served
         ? [
             `Meta serves insights only from ${served} on, so Foundry never reads the days before it; each day Foundry reads stays once Meta no longer serves it`,
+          ]
+        : []),
+      ...(s.breakdowns?.includes("hourly") && (s.historyStart || "") < hours
+        ? [
+            `Meta serves insights by hour of day only from ${hours} on, so ad_insights_hourly never reads the days before it; each day Foundry reads stays once Meta no longer serves it`,
           ]
         : []),
       ...(s.productInsights && (s.productMonths || 0) > 2
@@ -9759,7 +9774,7 @@ function metaAdsProductMonthsWarning(s: MetaAdsConnectorConfig): string {
         Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - (months - 1), 1),
       ),
     ),
-    from = [first, s.historyStart || "", metaAdsServedFrom(now)].sort()[2]!,
+    from = [first, s.historyStart || "", metaAdsServedFrom(now, 37)].sort()[2]!,
     days =
       Math.round(
         (Date.parse(utcDay(now) + "T00:00:00Z") -
@@ -10350,7 +10365,8 @@ const AMAZON_FINANCE = "Finance and Accounting",
   AMAZON_PRICING = "Pricing",
   AMAZON_LISTING = "Product Listing",
   AMAZON_BRAND = "Brand Analytics",
-  AMAZON_INSIGHTS = "Selling Partner Insights";
+  AMAZON_INSIGHTS = "Selling Partner Insights",
+  AMAZON_TAX = "Tax Invoicing";
 // amazon_seller.go's tables: key, the roles any one of which reads them,
 // the report window a full read asks a report for (days), rows a
 // marketplace, and for an optional one how a report stream covers time
@@ -10506,7 +10522,21 @@ const amazonTables: {
     rows: 14,
     optional: "snapshot",
   },
+  {
+    name: "vat_transactions",
+    key: [
+      "activity_transaction_id",
+      "transaction_type",
+      "transaction_event_id",
+      "seller_sku",
+    ],
+    roles: [AMAZON_TAX],
+    rows: 2600,
+    optional: "dated",
+  },
 ];
+// amazon_seller_vat.go's stores with a VAT report.
+const AMAZON_VAT_COUNTRIES = "AE BE DE ES FR IE IT NL PL SA SE UK".split(" ");
 // amazon_seller_streams.go's report months: a dated stream's full read
 // asks for 3 unless chosen, at most 18.
 const AMAZON_REPORT_MONTHS = 3,
@@ -10722,15 +10752,32 @@ function discoverAmazonSeller(
     ...(refreshToken.includes("nofinance") ? [AMAZON_FINANCE] : []),
     ...(refreshToken.includes("nobrand") ? [AMAZON_BRAND] : []),
     ...(refreshToken.includes("noinsights") ? [AMAZON_INSIGHTS] : []),
+    ...(refreshToken.includes("notax") ? [AMAZON_TAX] : []),
   ]);
   const markets = s.marketplaceIds?.length ? s.marketplaceIds : sells,
-    // amazon_seller_streams.go's replacementsServed.
-    replacements = region === "na" || markets.includes("A21TJRUUN4KGV");
+    // amazon_seller_streams.go's replacementsServed and
+    // amazon_seller_vat.go's vatServed.
+    unserved: Record<string, string> = {
+      ...(region === "na" || markets.includes("A21TJRUUN4KGV")
+        ? {}
+        : {
+            replacements:
+              "Amazon reports replacements only in North America and India",
+          }),
+      ...(markets.some((id) =>
+        AMAZON_VAT_COUNTRIES.includes(AMAZON_MARKETPLACES[region]?.[id] || ""),
+      )
+        ? {}
+        : {
+            vat_transactions:
+              "Amazon reports VAT transactions only for Belgium, France, Germany, Ireland, Italy, the Netherlands, Poland, Spain, Sweden, the UK, Saudi Arabia and the UAE",
+          }),
+    };
   const offered = amazonTables.filter(
     (t) => !t.optional || (s.extraTables || []).includes(t.name),
   );
   const readable = (t: (typeof amazonTables)[number]) =>
-    (t.name !== "replacements" || replacements) &&
+    !unserved[t.name] &&
     (!t.roles.length || t.roles.some((r) => !lacks.has(r)));
   const ok = new Set(offered.filter(readable).map((t) => t.name));
   const d = apiDiscovery(
@@ -10738,9 +10785,8 @@ function discoverAmazonSeller(
     amazonForeignKeys,
     (name) => ok.has(name),
     (name) =>
-      name === "replacements" && !replacements
-        ? "Amazon reports replacements only in North America and India"
-        : amazonLacks(amazonTables.find((t) => t.name === name)!.roles),
+      unserved[name] ||
+      amazonLacks(amazonTables.find((t) => t.name === name)!.roles),
   );
   if (forSync) return d;
   const now = new Date(),
@@ -10759,18 +10805,24 @@ function discoverAmazonSeller(
   // amazonFirstReadWarning: a report a window of each windowed report
   // table, one a marketplace for listings and catalog items, seven for
   // settlements, a month of its last report months for a dated stream
-  // (none before the history start's month) and one for a snapshot, at
-  // one a minute after a burst of 15.
+  // (none before the history start's month; the VAT report's end 3 days
+  // back and are at least 2) and one for a snapshot, at one a minute after
+  // a burst of 15.
   const days = Math.floor((now.getTime() - start.getTime()) / 86400000) + 1,
     monthOf = (d: Date) => d.getUTCFullYear() * 12 + d.getUTCMonth(),
-    streamMonths = Math.min(
-      s.reportMonths || AMAZON_REPORT_MONTHS,
-      monthOf(now) - monthOf(start) + 1,
-    );
+    chosen = s.reportMonths || AMAZON_REPORT_MONTHS,
+    vatDay = new Date(now.getTime() - 4 * 86400000),
+    streamMonths = (t: string) =>
+      t === "vat_transactions"
+        ? Math.max(
+            0,
+            Math.min(Math.max(chosen, 2), monthOf(vatDay) - monthOf(start) + 1),
+          )
+        : Math.min(chosen, monthOf(now) - monthOf(start) + 1);
   let reports = 0;
   for (const t of amazonTables) {
     if (!ok.has(t.name)) continue;
-    if (t.optional === "dated") reports += streamMonths;
+    if (t.optional === "dated") reports += streamMonths(t.name);
     else if (t.optional === "snapshot") reports += 1;
     else if (t.windowDays) reports += Math.ceil(days / t.windowDays);
     else if (t.name === "listings" || t.name === "catalog_items")
@@ -12600,7 +12652,11 @@ type RestStream = {
   total_rows?: string;
   query?: Record<string, string>;
   body?: unknown;
-  pagination?: { page_param?: string; offset_param?: string };
+  pagination?: {
+    page_param?: string;
+    offset_param?: string;
+    offset_body_path?: string;
+  };
 };
 type RestDefinition = {
   url: string;
@@ -12712,7 +12768,7 @@ export function restDefinition(definitionJson = ""): RestDefinition | string {
     if (missing)
       return `REST table ${t.name} must have its key column ${missing} in columns or project`;
   }
-  return restTablesError(d) ?? d;
+  return restOffsetBodyError(d) ?? restTablesError(d) ?? d;
 }
 
 // rest.go's checks across the tables and the window.
@@ -12726,7 +12782,7 @@ function restTablesError(d: RestDefinition) {
   if (restEndless(d)) {
     if (d.window?.completed_days)
       return "window.completed_days needs a {to} or {through} bound in the REST root query or body";
-    if (d.root.pagination?.page_param || d.root.pagination?.offset_param)
+    if (restCounted(d.root.pagination))
       return "a REST root with {from} alone needs cursor or next_link pagination: numbered and offset pages can skip a row when another changes";
   }
   if (!restHistoryStartOk(d))
@@ -12739,6 +12795,72 @@ function restTablesError(d: RestDefinition) {
     !d.window.completed_days
   )
     return "window.backfill_from needs window.days of at least 2, or completed_days";
+}
+
+// Pagination by page number or offset, which an endless root can't use.
+function restCounted(p: RestStream["pagination"]) {
+  return !!(p?.page_param || p?.offset_param || p?.offset_body_path);
+}
+
+// rest.go's checks of pagination.offset_body_path. Unset, null and "" leave
+// the other pagination modes to the server.
+function restOffsetBodyError({ root, child }: RestDefinition) {
+  for (const [at, t] of [
+    ["root", root],
+    ["child", child],
+  ] as const) {
+    const p = t?.pagination as Record<string, unknown> | undefined,
+      path: unknown = p?.offset_body_path;
+    if (!t || !p || path === undefined || path === null || path === "")
+      continue;
+    const field = `REST definition field ${at}.pagination`;
+    if (typeof path !== "string")
+      return `${field}.offset_body_path must be text`;
+    if (p.offset_param)
+      return `${field} takes one of offset_param and offset_body_path`;
+    const { cursor_param, method } = t as RestStream & {
+      cursor_param?: string;
+      method?: string;
+    };
+    const other = [
+      "page_param",
+      "page_path",
+      "total_pages",
+      "has_more",
+      "allow_boundary_overlap",
+      "next_link",
+    ].some((name) => p[name]);
+    if (
+      other ||
+      cursor_param ||
+      Object.keys(p.cursor_params ?? {}).length ||
+      !t.total_rows
+    )
+      return `${field} needs one complete REST pagination mode: cursor_params with has_more, or page_param with page_path and total_pages, offset_param or offset_body_path with total_rows, or next_link`;
+    if (
+      at !== "root" ||
+      method !== "REPORT_POST" ||
+      !restOffsetPathFree(t.body, path)
+    )
+      return `${field}.offset_body_path must be a path in a REPORT_POST body that runs through only objects to a field the body doesn't set`;
+  }
+}
+
+// rest.go's restResponsePath and restBodyWithOffset: at most 255 bytes and 16
+// steps, through objects, to a field the body doesn't set.
+function restOffsetPathFree(body: unknown, path: string) {
+  const steps = path.split(".");
+  if (new TextEncoder().encode(path).length > 255 || steps.length > 16)
+    return false;
+  let value = body;
+  return steps.every((step, i) => {
+    if (!step || typeof value !== "object" || !value || Array.isArray(value))
+      return false;
+    const set = Object.hasOwn(value, step);
+    if (i === steps.length - 1) return !set;
+    value = set ? (value as Record<string, unknown>)[step] : {};
+    return true;
+  });
 }
 
 // rest.go's checks of empty_keys; a child is keyed by its parent's key too.
@@ -14036,10 +14158,10 @@ export function prepare(
       };
     }
     case "events": {
-      // A description and a text field, each only when sent (null is not
+      // A description, a text field and an id field, each only when sent (null is not
       // sent, as protojson reads it), so an update that leaves one out
-      // keeps it. An API source's fields are learned from what is sent to
-      // it, never taken from a request; ./data.ts locks the text field.
+      // keeps it. The fields a request declares are its schema's, not its
+      // settings': ./data.ts checks and keeps them, and locks the text field.
       const events: EventsConnectorConfig = {};
       if (raw.description != null) {
         events.description = String(raw.description).trim();
@@ -14053,6 +14175,14 @@ export function prepare(
         events.textField = String(raw.textField);
         // "" clears it.
         const problem = events.textField && textFieldProblem(events.textField);
+        if (problem) return invalid(problem);
+      }
+      if (raw.idField != null) {
+        events.idField = String(raw.idField);
+        // "id" is the one beside the data.
+        const problem =
+          !["", "id"].includes(events.idField) &&
+          textFieldProblem(events.idField);
         if (problem) return invalid(problem);
       }
       return { kind, settings: { events }, secret: "", workspaceId };
@@ -14206,7 +14336,7 @@ export function discover(
   if ("googleAds" in s)
     return discoverGoogleAds(s.googleAds, src.secret, forSync);
   if ("microsoftAds" in s) {
-    // A refresh token containing "expired" is past its 90 days, and a client
+    // A refresh token containing "expired" is no longer accepted, and a client
     // secret containing "bad" is refused, as microsoft_ads.go says each.
     const grant = JSON.parse(src.secret);
     if (grant.client_secret.includes("bad"))
@@ -14219,7 +14349,7 @@ export function discover(
     if (grant.refresh_token.includes("expired"))
       return {
         ...refused(
-          "Microsoft no longer accepts the refresh token: one lasts about 90 days, less if it is revoked; get a new refresh token and enter it with the client secret and developer token",
+          "Microsoft no longer accepts the refresh token: it was revoked, or no sync has used it for about 90 days; get a new refresh token and enter it with the client secret and developer token",
         ),
         rejected: true,
       };
@@ -14756,17 +14886,12 @@ const rowLimit = (table: string) =>
  * What a sync of `src` writes, or why it fails. API tables gain their column
  * names from the rows; database tables keep their discovered columns; file
  * tables get the columns and key the sync measures. A table over the row
- * limit fails alone; with every table over it, the sync fails for good, as
- * it does once a table it follows that has no snapshot among `held.tables`
- * is over it (the syncer's failTable: nothing would say the cursor covers
- * it). `held.captures` are the plan's capture methods beside full.
+ * limit fails alone (the syncer's failTable); with every table over it, the
+ * sync fails for good. `held` names the tables the connection has a snapshot of.
  */
 export function syncTables(
   src: Source,
-  held: {
-    tables: ReadonlySet<string>;
-    captures: readonly ("cursor" | "log")[];
-  } = { tables: new Set(), captures: [] },
+  held: ReadonlySet<string> = new Set(),
 ): SyncedSnapshot[] | SyncFailure | SyncPartial {
   const found = discover(src, true);
   if ("code" in found)
@@ -14920,7 +15045,7 @@ export function syncTables(
                 ? { teams: 1, team_members: 4, channels: 2, channel_members: 0 }
                 : {}),
             }
-          : "convex" in s && held.tables.size
+          : "convex" in s && held.size
             ? convexChangePage
             : "google" in s && s.google.driveFolders
               ? {
@@ -14954,18 +15079,8 @@ export function syncTables(
     (t) => t.rows > MAX_ROWS_PER_TABLE || (eventsOver && t.name === "events"),
   );
   if (!over.length) return written;
-  // A database's log or a cursor column follows a keyed table, on a plan
-  // with that capture method.
-  const follows = (t: SyncedSnapshot) =>
-    !!db &&
-    !!t.primaryKey?.length &&
-    ((!!db.cdc?.enabled && held.captures.includes("log")) ||
-      (!!db.cursorColumns?.[t.name] && held.captures.includes("cursor")));
-  const cut = over.findIndex((t) => !held.tables.has(t.name) && follows(t));
-  const why = (cut < 0 ? over : over.slice(0, cut + 1))
-    .map((t) => rowLimit(t.name))
-    .join("; ");
-  return cut >= 0 || over.length === written.length
+  const why = over.map((t) => rowLimit(t.name)).join("; ");
+  return over.length === written.length
     ? { error: why, permanent: true }
     : {
         written: written.filter((t) => !over.includes(t)),

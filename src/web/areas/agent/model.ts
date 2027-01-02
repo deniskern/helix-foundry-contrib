@@ -34,6 +34,7 @@ import type {
 } from "../../../shared/wfe";
 import { AGENT_REFUSALS } from "../../../shared/wfe";
 import { isRecord } from "../../../shared/json";
+import { GMAIL_LINK_TEXT, isGmailThreadLink } from "../../../shared/gmail-link";
 import { isSlackPermalink } from "../../../shared/slack-permalink";
 import { ApiError } from "../../api";
 import { connectorLabel } from "../../kit/SourceLogo";
@@ -46,7 +47,6 @@ import { reviewCopy } from "../documents/model";
 import { aType, notInDataText } from "../reviews/choices";
 import { BLOCKING } from "../reviews/queue";
 import { entityId } from "../explore/model";
-import { LOAD_LIMITS } from "../ontology/model";
 import { ontologyPaths } from "../ontology/paths";
 import {
   DEFINITION_KINDS,
@@ -65,7 +65,8 @@ export type { AgentOperation };
 // what an action's card offers, what page the person is on, and which links
 // in the model's text open the app. Everything the WFE sends is parsed
 // without trust: the model's text and a tool's output are shown as plain
-// text, and only in-app paths and Slack message permalinks become links.
+// text, and only in-app paths, Slack message permalinks and the person's own
+// Gmail threads become links.
 
 /** The thread the dock shows, per workspace. */
 export const threadKey = (workspaceId: string) =>
@@ -329,13 +330,16 @@ function urlContext(pathname: string, search: string): AgentPageContext | null {
 // ---------------------------------------------------------------- text
 
 /**
- * A run of the model's text: plain, an in-app link, or a Slack message's
- * permalink (isSlackPermalink), which opens Slack.
+ * A run of the model's text: plain, an in-app link, a Slack message's
+ * permalink (isSlackPermalink), which opens Slack, or a link to one of the
+ * person's Gmail threads (isGmailThreadLink), whose text is always
+ * GMAIL_LINK_TEXT, since the address holds theirs.
  */
 export type TextPart =
   | { kind: "text"; text: string }
   | { kind: "link"; text: string; to: string }
-  | { kind: "slack"; text: string; href: string };
+  | { kind: "slack"; text: string; href: string }
+  | { kind: "gmail"; text: typeof GMAIL_LINK_TEXT; href: string };
 
 // The pages a link may open, as their routes are, each id one segment
 // (SEG); nothing else is ever a link. /ontology/new and /ontology/sample,
@@ -351,7 +355,7 @@ const LINKABLE = new RegExp(
       // Agents were workflows and automations before: older threads, and
       // a backend before the rename, still name them so (inAppPath renames).
       `/(?:agents|workflows|automations)(?:/${SEG}(?:/runs/${SEG})?)?`,
-      `/data(?:/documents(?:/${SEG})?|/connections/${SEG}|/databases|/applications|/slack|/new(?:/[a-z][a-z0-9_]{0,31})?)?`,
+      `/data(?:/documents(?:/${SEG})?|/connections/${SEG}|/databases|/applications|/slack|/gmail|/new(?:/[a-z][a-z0-9_]{0,31})?)?`,
       "/settings(?:/(?:ai|security|members|access|billing|usage|limits))?",
     ].join("|") +
     ")$",
@@ -392,9 +396,9 @@ export function inAppPath(url: URL): string | undefined {
 /**
  * The model's text with the links that open this app made links: an
  * address on `origin`, or a path, to a page inAppPath allows, with only
- * what it keeps of the query; and a Slack message's permalink, exactly as
- * the backend writes one (Founder cites what it searched in Slack). Any
- * other address stays text, never a link, so text can't send the person
+ * what it keeps of the query; and a Slack message's permalink or a Gmail
+ * thread's link, exactly as the backend writes one (Founder cites what it
+ * searched in Slack, and the mail it read). Any other address stays text, never a link, so text can't send the person
  * elsewhere (or leak what it read through an address).
  *
  * @example
@@ -413,20 +417,42 @@ export function textParts(text: string, origin: string): TextPart[] {
       start = m.index,
       url = URL.parse(raw, origin),
       to = url && url.origin === origin ? inAppPath(url) : undefined,
-      slack = isSlackPermalink(raw);
-    if (!to && !slack) continue;
+      gmail = isGmailThreadLink(raw);
+    if (!to && !gmail && !isSlackPermalink(raw)) continue;
     if (start > from)
       parts.push({ kind: "text", text: text.slice(from, start) });
     parts.push(
       to
         ? { kind: "link", text: raw, to }
-        : { kind: "slack", text: raw, href: raw },
+        : gmail
+          ? { kind: "gmail", text: GMAIL_LINK_TEXT, href: raw }
+          : { kind: "slack", text: raw, href: raw },
     );
     from = start + raw.length;
   }
   if (from < text.length) parts.push({ kind: "text", text: text.slice(from) });
   return parts;
 }
+
+/**
+ * Text the model is still writing with its Gmail links as they will read:
+ * each whole one GMAIL_LINK_TEXT, and one still being written left out until
+ * it is whole, so the person's address never shows on the way.
+ *
+ * @example
+ * gmailNamed("See https://mail.google.com/mail/?authuser=ada%40example.com#all/18c2 now", false); // "See Open in Gmail now"
+ * gmailNamed("See https://mail.google.com/mail/?authu", false); // "See "
+ */
+export const gmailNamed = (text: string, final: boolean): string =>
+  (final ? text : text.replace(/https:\/\/mail\.google\.com\S*$/, "")).replace(
+    CANDIDATE,
+    (raw) => {
+      const link = raw.replace(TRAILING, "");
+      return isGmailThreadLink(link)
+        ? GMAIL_LINK_TEXT + raw.slice(link.length)
+        : raw;
+    },
+  );
 
 // ---------------------------------------------------------------- events
 
@@ -610,6 +636,8 @@ export const STOP_TEXT: Record<AgentStopReason, string | null> = {
   answered: null,
   // Its questions show, waiting for the person's answers.
   asked: null,
+  // So does the email it drafted.
+  drafted: null,
   max_steps: "It stopped at its step limit. Ask it to go on.",
   wall_time: "It stopped at its time limit. Ask it to go on.",
   budget: "It stopped at this message’s spending cap.",
@@ -633,6 +661,14 @@ export const NOT_RUN_TEXT: Record<AgentNotRunReason, string> = {
     "One message searches Slack at most 5 times, and this was past them.",
   searched:
     "It came after a Slack search, and nothing may keep what Slack returned, so Founder prepares nothing and asks the Analyst nothing in that message.",
+  mail_read:
+    "This chat read your mail, so in it Founder can only read your mail and draft email. Start a new chat for anything else.",
+  mail_calls:
+    "One message searches Gmail at most 5 times and reads at most 10 threads, and this was past them.",
+  approval:
+    "Google asks before this one. Founder makes it again once Google has an answer.",
+  unapproved:
+    "Google wanted approval for this read and didn’t have it, so nothing was read.",
 };
 const NOT_RUN = Object.keys(NOT_RUN_TEXT) as AgentNotRunReason[];
 
@@ -984,6 +1020,12 @@ export const STARTS_WORK: ReadonlySet<string> = new Set([
 export const ASK_PERSON = "helix_foundry_ask_person";
 /** Founder's live search of the person's Slack (backend agent.toolSlackSearch). */
 export const SLACK_SEARCH = "helix_foundry_slack_search";
+/** Founder's live search of the person's own Gmail (backend agent.toolMailSearch). */
+export const GMAIL_SEARCH = "helix_foundry_gmail_search";
+/** Founder reading one of its threads (backend agent.toolMailRead). */
+export const GMAIL_READ = "helix_foundry_gmail_read_thread";
+/** Founder drafting an email for its person (backend agent.toolMailDraft): its card shows it. */
+export const GMAIL_DRAFT = "helix_foundry_gmail_draft";
 
 /**
  * A tool's step as the dock says it: while it runs, and once it ran. A tool
@@ -1081,6 +1123,9 @@ export const TOOL_LABELS: Record<
   ],
   [ASK_PERSON]: ["Asking you", "Asked you"],
   [SLACK_SEARCH]: ["Searching Slack", "Searched Slack"],
+  [GMAIL_SEARCH]: ["Searching your Gmail", "Searched your Gmail"],
+  [GMAIL_READ]: ["Reading an email", "Read an email thread"],
+  [GMAIL_DRAFT]: ["Drafting an email", "Drafted an email"],
 };
 
 /** A tool's words while it runs and once it ran; its name for another. */
@@ -1119,7 +1164,8 @@ const readTopic = (read: unknown): string | undefined => {
 /**
  * What a step's input is about, as the step's line ends: the question
  * asked, the types read, the action prepared, the connection made, the
- * tile tried. Nothing for the others, whose inputs are ids.
+ * tile tried, how much mail was found or read (never what was searched for:
+ * the line is also its title). Nothing for the others, whose inputs are ids.
  */
 function stepDetail(step: AgentStep): string | undefined {
   const i = isRecord(step.input) ? step.input : {};
@@ -1158,9 +1204,68 @@ function stepDetail(step: AgentStep): string | undefined {
           ? said(i.query)
           : undefined;
     }
+    case GMAIL_SEARCH:
+    case GMAIL_READ: {
+      const mail = gmailSummary(step);
+      return (
+        mail &&
+        (mail.count ? plural(mail.count, mail.unit) : `no ${mail.unit}s`)
+      );
+    }
     default:
       return undefined;
   }
+}
+
+/**
+ * What a returned Gmail step kept (backend agent.MailSearchSummary and
+ * MailThreadSummary: a count and links, never a word of the mail), read
+ * without trust: how many emails it found, or messages it read, and only
+ * the links isGmailThreadLink allows, once each. Undefined for any other
+ * step, one that hasn't returned, and an output that isn't one.
+ *
+ * @example
+ * gmailSummary({ id: "t", name: "helix_foundry_gmail_search", input: {}, result: { kind: "returned", output: { found: 2, links: ["https://mail.google.com/mail/?authuser=ada%40example.com#all/18c2", "https://evil.example/x"] }, truncated: false } });
+ * // { count: 2, unit: "email", links: ["https://mail.google.com/mail/?authuser=ada%40example.com#all/18c2"] }
+ */
+export function gmailSummary(
+  step: AgentStep,
+): { count: number; unit: "email" | "message"; links: string[] } | undefined {
+  const search = step.name === GMAIL_SEARCH;
+  if ((!search && step.name !== GMAIL_READ) || step.result?.kind !== "returned")
+    return undefined;
+  const output = step.result.output;
+  if (!isRecord(output)) return undefined;
+  const count = search ? output.found : output.messages;
+  if (!Number.isSafeInteger(count)) return undefined;
+  return {
+    count: Math.max(0, count as number),
+    unit: search ? "email" : "message",
+    links: Array.isArray(output.links)
+      ? [
+          ...new Set(
+            output.links.filter(
+              (l): l is string => typeof l === "string" && isGmailThreadLink(l),
+            ),
+          ),
+        ]
+      : [],
+  };
+}
+
+/**
+ * The day a chat that read its person's Gmail is deleted, in their own zone;
+ * undefined for any other chat.
+ *
+ * @example
+ * gmailChatEnds("2027-01-25T12:00:00Z"); // "25 January"
+ * gmailChatEnds(undefined); // undefined
+ */
+export function gmailChatEnds(deletesAt?: string | null): string | undefined {
+  const at = new Date(deletesAt || NaN);
+  return Number.isNaN(at.getTime())
+    ? undefined
+    : at.toLocaleDateString("en-GB", { day: "numeric", month: "long" });
 }
 
 /**
@@ -1318,6 +1423,50 @@ export function answerBlocks(
     if (q) last.set(`${q.ontologyId}/${q.questionId}`, i);
   });
   return new Set(last.values());
+}
+
+/**
+ * The email a returned draft step made or changed (wfe.ts
+ * AgentMailDraftOutput), read without trust: its id and the revision it left
+ * it at; undefined for any other step, or one that failed or never ran.
+ *
+ * @example
+ * mailDraftOf({ id: "t", name: "helix_foundry_gmail_draft", input: {}, result: { kind: "returned", output: { draft_id: "gmd_1", revision: 2 }, truncated: false } }); // { id: "gmd_1", revision: 2 }
+ */
+export function mailDraftOf(
+  step: AgentStep,
+): { id: string; revision: number } | undefined {
+  if (step.name !== GMAIL_DRAFT || step.result?.kind !== "returned")
+    return undefined;
+  const out = step.result.output,
+    id = isRecord(out) ? ids(out.draft_id) : undefined;
+  return id && isRecord(out)
+    ? {
+        id,
+        revision: Number.isSafeInteger(out.revision)
+          ? (out.revision as number)
+          : 0,
+      }
+    : undefined;
+}
+
+/**
+ * Where each email's card shows in a turn's blocks: under the last step that
+ * drafted it, as answerBlocks.
+ *
+ * @example
+ * const draft = { kind: "step" as const, step: { id: "a", name: "helix_foundry_gmail_draft", input: {}, result: { kind: "returned" as const, output: { draft_id: "gmd_1" }, truncated: false } } };
+ * mailDraftBlocks([draft, draft]); // Map { 1 => { id: "gmd_1", revision: 0 } }
+ */
+export function mailDraftBlocks(
+  blocks: readonly AgentBlock[],
+): ReadonlyMap<number, { id: string; revision: number }> {
+  const last = new Map<string, [number, { id: string; revision: number }]>();
+  blocks.forEach((b, i) => {
+    const draft = b.kind === "step" ? mailDraftOf(b.step) : undefined;
+    if (draft) last.set(draft.id, [i, draft]);
+  });
+  return new Map(last.values());
 }
 
 /** A line of a turn's rail: a step, or an Analyst question in its place. */
@@ -2027,8 +2176,6 @@ export function reviewEntity(
   };
 }
 
-const LOAD_CAPS = `Reading documents costs at most $${LOAD_LIMITS.jobUsd} for this load and $${LOAD_LIMITS.monthUsd} a month for the workspace.`;
-
 /** Each operation's card, in the app's words; the run button names what it does. */
 const VIEWS: {
   [K in AgentOperation]: (d: AgentActionDisplays[K]) => CardView;
@@ -2143,7 +2290,7 @@ const VIEWS: {
     does: d.staged
       ? "Writes this version’s tables and documents into the ontology’s database, beside its other loads. The current load keeps serving until this one is made current."
       : "Writes this version’s tables and documents into the ontology’s database, beside its other loads. The newest load that finishes ready becomes current.",
-    cost: LOAD_CAPS,
+    cost: "Reading its documents uses the workspace’s AI model, up to a load’s spending cap.",
     run: d.staged ? "Stage" : "Load",
     target: nameOf(d.ontology),
   }),
@@ -2361,8 +2508,8 @@ const VIEWS: {
     ],
     does:
       d.runtime === "api"
-        ? "New threads run on the workspace’s AI model and count toward its Founder budget. Threads already started keep where they run."
-        : `New threads run on ${RUNTIMES[d.runtime].cli} through the helper on your computer, billed to the account it’s signed in to instead of the workspace’s Founder budget. Threads already started keep where they run.`,
+        ? "New threads run on the workspace’s AI model. Threads already started keep where they run."
+        : `New threads run on ${RUNTIMES[d.runtime].cli} through the helper on your computer, billed to the account it’s signed in to, not to the workspace’s AI model. Threads already started keep where they run.`,
     ...opt(
       "caution",
       d.runtime !== "api" && !d.online
@@ -2469,7 +2616,7 @@ const VIEWS: {
     title: `Set up the agent “${d.name}”`,
     facts: [{ label: "Name", value: `“${d.name}” (as Founder wrote it)` }],
     does: "Saves this agent and turns it on. You can pause or change it on its page.",
-    cost: "Its Founder steps spend the workspace’s agents budget.",
+    cost: "Its Founder steps use the workspace’s AI model.",
     run: "Create and turn on",
     target: d.name,
   }),

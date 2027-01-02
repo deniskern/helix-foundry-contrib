@@ -503,15 +503,45 @@ export type FoundryPaidTier = Extract<
   "FOUNDRY_TIER_PRO" | "FOUNDRY_TIER_MAX"
 >;
 
-/** v1FoundryPlan: a workspace's Foundry plan as Autumn reports it now. */
+/**
+ * v1FoundryTrial: a trial of a paid plan. While `startsAt` is ahead it is
+ * scheduled, and the plan beside it is still the one the workspace has.
+ */
+export type FoundryTrial = { startsAt?: string; endsAt?: string };
+
+/** v1FoundryPlanEndedWhy */
+export type FoundryPlanEndedWhy =
+  | "FOUNDRY_PLAN_ENDED_WHY_UNSPECIFIED"
+  | "FOUNDRY_PLAN_ENDED_WHY_TRIAL_OVER"
+  | "FOUNDRY_PLAN_ENDED_WHY_PAID_OVER"
+  // No trial was given: the workspace's owner had one in another workspace.
+  | "FOUNDRY_PLAN_ENDED_WHY_PERSON_HAD_TRIAL";
+/**
+ * v1FoundryPlanEnded: a workspace that may start no new work. What it holds
+ * stays readable; buying a plan starts it again.
+ */
+export type FoundryPlanEnded = {
+  at?: string;
+  why?: FoundryPlanEndedWhy;
+};
+
+/** v1FoundryPlan: where a workspace stands with its Foundry plan now. */
 export type FoundryPlan = {
   tier?: FoundryTier;
   // A paid plan with an unpaid invoice.
   pastDue?: boolean;
-  // End of the paid period; unset on Free.
+  // End of the paid period; unset while nothing is paid.
   currentPeriodEnd?: string;
   // The paid plan ends at currentPeriodEnd unless resumed.
   cancelAtPeriodEnd?: boolean;
+  // The code of the plan a paid one is followed by if it isn't renewed: one
+  // the workspace is switching to, or free; unset when Foundry then stops
+  // working on new data.
+  nextPlanCode?: string;
+  // At most one (proto oneof state): neither while the workspace pays, or is
+  // on the plan nobody buys.
+  trial?: FoundryTrial | null;
+  ended?: FoundryPlanEnded | null;
 };
 
 /**
@@ -559,7 +589,12 @@ export type OpenBillingPortalResponse = { portalUrl?: string };
 /**
  * google.rpc.ErrorInfo in RpcStatus.details. A Pro-only action on a Free
  * workspace is FAILED_PRECONDITION with reason FOUNDRY_PRO_REQUIRED; Max
- * passes every Pro gate.
+ * passes every Pro gate. Work asked for in a workspace whose plan has ended
+ * (contract/plan-work.json) is FAILED_PRECONDITION with reason
+ * FOUNDRY_PLAN_ENDED and a message for whoever reads it. Work a model does
+ * asked for once the workspace has used the AI its plan includes is the same
+ * with reason FOUNDRY_AI_ALLOWANCE_USED, and its metadata's `resets_at` is
+ * when it starts over, left out when nothing says it will.
  */
 export type ErrorInfo = {
   "@type": "type.googleapis.com/google.rpc.ErrorInfo";
@@ -568,75 +603,21 @@ export type ErrorInfo = {
   metadata?: Record<string, string>;
 };
 export const FOUNDRY_PRO_REQUIRED = "FOUNDRY_PRO_REQUIRED";
+export const FOUNDRY_PLAN_ENDED = "FOUNDRY_PLAN_ENDED";
+export const FOUNDRY_AI_ALLOWANCE_USED = "FOUNDRY_AI_ALLOWANCE_USED";
 
 // ---------------------------------------------------------------- Usage
-// GET /v1/workspaces/{workspaceId}/foundry/usage: the workspace's AI spend
-// this UTC calendar month by task, with each task's cap, as the caps count
-// it (spend on the workspace's own model key included), loads' and
-// questions' by day, and the fixed limits every workspace has. Any member
-// reads it.
-// Amounts are millionths of a US dollar.
-
-/**
- * v1FoundryUsageTask. API_SOURCES (extraction no person started) is part of
- * LOADS' spend. Drafts record tokens, not dollars, and titles no spend: no
- * task.
- */
-export type FoundryUsageTask =
-  | "FOUNDRY_USAGE_TASK_UNSPECIFIED"
-  | "FOUNDRY_USAGE_TASK_LOADS"
-  | "FOUNDRY_USAGE_TASK_API_SOURCES"
-  | "FOUNDRY_USAGE_TASK_QUESTIONS"
-  | "FOUNDRY_USAGE_TASK_WORKFLOW_ASSESSMENTS"
-  // Founder's model's review suggestions, on their own monthly budget.
-  | "FOUNDRY_USAGE_TASK_REVIEW_ADVICE"
-  // Scanned PDFs read with AI, on their own monthly budget; listed only
-  // where deep reads are on.
-  | "FOUNDRY_USAGE_TASK_DEEP_READS";
-
-/** v1FoundryUsageEntry: one task's month. */
-export type FoundryUsageEntry = {
-  task?: FoundryUsageTask;
-  spentUsdMicros?: string;
-  // What running work holds back of the cap beyond spent: only questions.
-  reservedUsdMicros?: string;
-  // Unset for a task without a cap.
-  capUsdMicros?: string | null;
-};
-
-/** v1FoundryUsage */
-export type FoundryUsage = {
-  monthStart?: string;
-  // The first of next month, 00:00 UTC, when every cap starts again.
-  resetsAt?: string;
-  // Every task's spend once (API_SOURCES is in LOADS), reservations left out.
-  totalUsdMicros?: string;
-  // In FoundryUsageTask's order.
-  tasks?: FoundryUsageEntry[];
-  // Each UTC day a task spent on, oldest first: LOADS (by its job's
-  // creation) and QUESTIONS (by its charge) only; the other tasks keep a
-  // month's sum alone.
-  days?: FoundryUsageDay[];
-};
-
-/** v1FoundryUsageDay: what one task spent on one UTC day. */
-export type FoundryUsageDay = {
-  // The day's first instant, 00:00 UTC.
-  day?: string;
-  task?: FoundryUsageTask;
-  spentUsdMicros?: string;
-};
+// GET /v1/workspaces/{workspaceId}/foundry/usage: the fixed limits every
+// workspace has, and how much of the AI its plan includes it has used. Any
+// member reads it. (The WFE also sends what the month's AI work cost by
+// task, which no page shows.)
 
 /**
  * v1FoundryLimits: the fixed limits the deployment holds every workspace
- * to (the monthly caps are FoundryUsageEntry's). Micros and bytes and rows
- * are int64 strings; counts are numbers. A zero `generationTables` is no
- * limit.
+ * to. Bytes and rows are int64 strings; counts are numbers. A zero
+ * `generationTables` is no limit.
  */
 export type FoundryLimits = {
-  loadMaxUsdMicros?: string;
-  questionMaxUsdMicros?: string;
-  granteeQuestionsMonthlyUsdMicros?: string;
   textDocumentMaxBytes?: string;
   tableDocumentMaxBytes?: string;
   pdfDocumentMaxBytes?: string;
@@ -659,9 +640,59 @@ export type FoundryLimits = {
 
 /** helixwfev1FoundryUsageResponse */
 export type FoundryUsageResponse = {
-  usage?: FoundryUsage;
   limits?: FoundryLimits;
+  ai?: FoundryAIAllowance | null;
+  // The workspace's plan couldn't be read, so how much is used isn't known;
+  // nothing is stopped by it.
+  aiUnread?: boolean;
 };
+
+/**
+ * v1FoundryAIAllowance: how much of the AI the workspace's plan includes is
+ * used, as a share of it; no amount is ever sent. Unset where nothing limits
+ * it (on an install, before the day allowances decide), for a workspace whose
+ * plan ended before it had any, and while its plan can't be read
+ * (`aiUnread`). What running work still holds isn't in it.
+ */
+export type FoundryAIAllowance = {
+  // 0 to 1000, and 1000 only once it is used up.
+  usedPermille?: number;
+  // Unset when nothing says it starts over, as in a trial.
+  resetsAt?: string | null;
+  period?: FoundryAIPeriod;
+  // New work on Helix's key is refused (FOUNDRY_AI_ALLOWANCE_USED).
+  usedUp?: boolean;
+  // Largest first, adding up to usedPermille: a kind of work that spent
+  // anything, were it under a thousandth.
+  shares?: FoundryAIShare[];
+  // New work runs on a key of the workspace's own, neither counted nor
+  // refused.
+  ownKey?: boolean;
+};
+
+/** v1FoundryAIPeriod: UNSPECIFIED is never sent. */
+export type FoundryAIPeriod =
+  | "FOUNDRY_AI_PERIOD_UNSPECIFIED"
+  | "FOUNDRY_AI_PERIOD_TRIAL"
+  | "FOUNDRY_AI_PERIOD_BILLING"
+  | "FOUNDRY_AI_PERIOD_MONTH";
+
+/** v1FoundryAIShare: the part of the whole allowance one kind of work used. */
+export type FoundryAIShare = {
+  work?: FoundryAIWork;
+  usedPermille?: number;
+};
+
+/** v1FoundryAIWork: agents' own questions are AGENTS, scanned PDFs LOADS,
+ * company research FOUNDER, and assessments and review suggestions CHECKS. */
+export type FoundryAIWork =
+  | "FOUNDRY_AI_WORK_UNSPECIFIED"
+  | "FOUNDRY_AI_WORK_QUESTIONS"
+  | "FOUNDRY_AI_WORK_FOUNDER"
+  | "FOUNDRY_AI_WORK_AGENTS"
+  | "FOUNDRY_AI_WORK_LOADS"
+  | "FOUNDRY_AI_WORK_DRAFTS"
+  | "FOUNDRY_AI_WORK_CHECKS";
 
 // ---------------------------------------------------------------- Workspace: audit log
 // GET /v1/workspaces/{workspaceId}/foundry/audit-events (Settings ›
@@ -730,7 +761,8 @@ export type FoundryAuditArea =
   | "FOUNDRY_AUDIT_AREA_ACCESS"
   | "FOUNDRY_AUDIT_AREA_SLACK"
   | "FOUNDRY_AUDIT_AREA_SETTINGS"
-  | "FOUNDRY_AUDIT_AREA_AUDIT";
+  | "FOUNDRY_AUDIT_AREA_AUDIT"
+  | "FOUNDRY_AUDIT_AREA_GMAIL";
 
 /**
  * v1FoundryAuditResourceType: the kind of thing an event changed. A
@@ -773,7 +805,8 @@ export type FoundryAuditResourceType =
   | "FOUNDRY_AUDIT_RESOURCE_TYPE_SLACK_LINK"
   | "FOUNDRY_AUDIT_RESOURCE_TYPE_RELAY"
   | "FOUNDRY_AUDIT_RESOURCE_TYPE_RELAY_LINK"
-  | "FOUNDRY_AUDIT_RESOURCE_TYPE_ONTOLOGY_PLAN";
+  | "FOUNDRY_AUDIT_RESOURCE_TYPE_ONTOLOGY_PLAN"
+  | "FOUNDRY_AUDIT_RESOURCE_TYPE_GMAIL_ACCOUNT";
 
 /**
  * v1FoundryAuditAction: what a change did, one value per action in
@@ -912,7 +945,11 @@ export type FoundryAuditAction =
   | "FOUNDRY_AUDIT_ACTION_ONTOLOGY_PLAN_RUN"
   | "FOUNDRY_AUDIT_ACTION_ONTOLOGY_SUBGRAPH_VERIFIED"
   | "FOUNDRY_AUDIT_ACTION_LOAD_RELOADED"
-  | "FOUNDRY_AUDIT_ACTION_LOAD_RETRIED";
+  | "FOUNDRY_AUDIT_ACTION_LOAD_RETRIED"
+  | "FOUNDRY_AUDIT_ACTION_GMAIL_CONNECT_STARTED"
+  | "FOUNDRY_AUDIT_ACTION_GMAIL_CONNECTED"
+  | "FOUNDRY_AUDIT_ACTION_GMAIL_DISCONNECTED"
+  | "FOUNDRY_AUDIT_ACTION_GMAIL_SEND_PRESSED";
 
 /**
  * A system actor's id: its worker's key (foundry.proto's FoundryAuditWorker,
@@ -1196,9 +1233,6 @@ export type SlackConnectorSetup = {
 export type ConnectorKind = {
   kind: string;
   displayName?: string;
-  requiresPro?: boolean;
-  // False when the workspace's plan does not include the kind.
-  available?: boolean;
   // s3 only, and only where role access is configured (proto oneof setup).
   s3?: S3ConnectorSetup | null;
   // github only, where it connects by signing in (the same oneof).
@@ -1234,7 +1268,8 @@ export type PostHogConnectorConfig = {
 /** v1GitHubConnectorConfig: a fine-grained (github_pat_) or classic (ghp_) token. */
 export type GitHubConnectorConfig = {
   token?: string;
-  // owner/name; empty syncs every repository the token reads, up to 100.
+  // owner/name, at most 100; empty syncs every repository the token reads,
+  // of more than 100 the ones pushed to last.
   repos?: string[];
   // Reviews of pull requests updated in this many days; 1 to 365, 0 means 90.
   reviewDays?: number;
@@ -1488,8 +1523,7 @@ export type DatabaseConnectorConfig = {
   // PEM bundle trusted besides the system roots.
   ca?: string;
   // Table to the column its application updates on every write; a change
-  // sync reads only rows past the column's last value. The site sets it for
-  // SQL Server only.
+  // sync reads only rows past the column's last value.
   cursorColumns?: Record<string, string>;
   // Change data capture (PostgreSQL and MySQL): syncs read the database's
   // log, or a PlanetScale database's VStream, on plans with log capture (Max).
@@ -1827,7 +1861,8 @@ export type AmazonSellerConnectorConfig = {
   // Optional tables, none by default (transaction_breakdowns and the
   // report streams); each report stream adds reports to every full read.
   extraTables?: string[];
-  // Months a dated report stream's full read asks for, 1 to 18 (unset is 3).
+  // Months a dated report stream's full read asks for, 1 to 18 (unset is 3;
+  // vat_transactions always reads at least 2).
   reportMonths?: number;
 };
 // PayPal merchant reporting; clientSecret is write-only.
@@ -1886,6 +1921,10 @@ export type S3ConnectorConfig = {
   region?: string;
   // Tables to sync; empty means every table.
   tables?: string[];
+  // Whether a JSON file that is one object is one record (unless it is an
+  // API's answer), or the list in it alone, as connections from before the
+  // choice read it. Unset is true in a new connection, and keeps an update's.
+  wholeRecords?: boolean;
 } & ({ role: S3RoleAuth } | { keys: S3KeyAuth });
 /** v1RedshiftPasswordAuth: a database user; the password is write-only. */
 export type RedshiftPasswordAuth = { user?: string; password?: string };
@@ -1929,8 +1968,10 @@ export type EventsConnectorConfig = {
   // What each piece is; at most 1000 characters. Left out of an update, it
   // stays as it is.
   description?: string;
-  // Output only: the fields its pieces have carried, by byte order of name.
-  // Ignored on create and update.
+  // Its fields, by byte order of name: those declared here and those its
+  // pieces have carried. A create may declare them, so a piece that holds one
+  // as another type is refused from the first; an update replaces the
+  // declared ones until something is sent, then is FAILED_PRECONDITION.
   fields?: EventSourceField[];
   // The top-level field holding each piece's text: the body of the piece's
   // document in the source's own set ("Pieces"), which entity extraction
@@ -1941,6 +1982,10 @@ export type EventsConnectorConfig = {
   // Changing it queues one full sync, which re-renders the newest pieces,
   // and is FAILED_PRECONDITION while a sync of the source is live.
   textField?: string;
+  // The field of its maker's records whose value is each piece's id, for the
+  // code its page writes; "id" for one beside the data. Left out of an
+  // update, it stays; "" clears it. No Clay source has one.
+  idField?: string;
 };
 /**
  * v1ClayConnectorConfig: a Clay source (kind clay), an event source a Clay
@@ -1949,7 +1994,7 @@ export type EventsConnectorConfig = {
  * foundry-events door, its one table `events` and, with a text field, its
  * Pieces set. It has no credential.
  */
-export type ClayConnectorConfig = EventsConnectorConfig & {
+export type ClayConnectorConfig = Omit<EventsConnectorConfig, "idField"> & {
   // The Clay column whose value is each row's piece id, as the source's send
   // steps write it into the body Clay sends; at most 100 characters. Foundry
   // reads a piece's id from the piece, never by this name. Left out of an
@@ -2799,7 +2844,7 @@ export type OntologyGeneration = {
   finishedAt?: string | null;
   // When a queued generation runs next; later than now while a retry waits.
   nextAttemptAt?: string | null;
-  // How many other generations and revisions, of any workspace, the worker
+  // How many of the workspace's other generations and revisions the worker
   // takes before this one: those running and those queued to start earlier.
   // Only the GET of one generation sets it, while it is queued.
   queueAhead?: number;
@@ -3010,7 +3055,7 @@ export type GenerateOntologyRequest = {
   connectorIds?: string[];
   // The document sets the draft reads and may route, which become its
   // version's scope: the agent reads the newest few documents of each.
-  // Empty means none; at most 20 (INVALID_ARGUMENT past that).
+  // Empty means none; hosted, at most 20 (INVALID_ARGUMENT past that).
   documentSetIds?: string[];
   // Draft from the sets alone, even when the workspace has connectors;
   // connectorIds must then be empty (INVALID_ARGUMENT otherwise).
@@ -3019,7 +3064,7 @@ export type GenerateOntologyRequest = {
   // connectorIds names no API source, and its empty default never includes
   // one; noConnectors governs connectorIds only. A structured source counts
   // as one table, once its table has rows (FAILED_PRECONDITION before). An
-  // extraction source reads its own document set, one of the 20 sets, and
+  // extraction source reads its own document set, one of those sets, and
   // needs a textField and a synced piece (FAILED_PRECONDITION without
   // either); documentSetIds never names that set (INVALID_ARGUMENT).
   eventSources?: FoundryEventSourcePick[];
@@ -3618,7 +3663,9 @@ export type PlanState =
  * maxUsdMicros. `driver_gone`: the person driving it can no longer manage
  * it. `refused`: the next step can't be built (`holdDetail` the WFE's
  * words). `too_large`: the ontology is too large for one more scoped step.
- * `paused`: someone paused it.
+ * `paused`: someone paused it. `allowance`: the workspace has used the AI its
+ * plan includes (`holdDetail` the WFE's words); the one hold that waits for no
+ * one, since the run goes on by itself once there is more.
  */
 export type HoldReason =
   | "review"
@@ -3629,7 +3676,8 @@ export type HoldReason =
   | "driver_gone"
   | "refused"
   | "too_large"
-  | "paused";
+  | "paused"
+  | "allowance";
 
 /**
  * v1OntologyPlan (OntologyPlan): a subgraph plan of an ontology. A hold
@@ -4063,10 +4111,10 @@ export type FoundryFileRead = {
   mode?: FoundryFileReadMode;
   // Why it can't be read, exactly when FAILED.
   error?: {
-    // too_large (past a reading limit: a PDF of more than 150 pages, or
-    // whose text is past 1 MiB) or unsupported (not what its type says; a
-    // PDF that is damaged, encrypted, or scanned with no text, whose message
-    // is "Scanned PDF: no text to read").
+    // too_large (past a reading limit: a PDF of more pages than are read
+    // here, 150 hosted, or whose text is past 1 MiB) or unsupported (not
+    // what its type says; a PDF that is damaged, encrypted, or scanned with
+    // no text, whose message is "Scanned PDF: no text to read").
     code?: string;
     // What to fix, for the user.
     message?: string;
@@ -4099,7 +4147,8 @@ export type FoundryDeepReadUnavailable =
 /**
  * v1FoundryDeepReadQuote: whether a PDF can be read with AI, and what it
  * would cost: its pages at the extraction model's prices. An estimate; the
- * worst case is what the month's budget holds back while it runs.
+ * worst case is what a month's budget, where one is set, holds back while it
+ * runs.
  */
 export type FoundryDeepReadQuote = {
   available?: boolean;
@@ -4111,8 +4160,11 @@ export type FoundryDeepReadQuote = {
   // int64, millionths of a US dollar: typical pages, and at most.
   estimateUsdMicros?: string;
   maxUsdMicros?: string;
-  // int64: what the month's budget has left after live deep reads.
+  // int64: what the month's budget has left after live deep reads; nothing
+  // where unmetered.
   monthLeftUsdMicros?: string;
+  // No month's budget binds deep reads.
+  unmetered?: boolean;
   // The workspace's extraction model, which reads it.
   model?: string;
   // The deep read already there: READING, READY or FAILED.
@@ -4248,16 +4300,17 @@ export type DocumentReadsResponse = {
  * GET .../documents, one of three lists: the workspace's uploads (no query),
  * one set's documents (`setId`, uploads or a connector's), or these documents
  * (`ids`). Each is newest first (a connector's document by its `source.at`),
- * without deleted documents, 50 a page (`pageToken`), but `ids`: at most 100,
- * repeated (`ids=a&ids=b`), of either origin, deleted included, in the order
- * asked, on one page, with no `setId` or `pageToken` (INVALID_ARGUMENT
- * otherwise). An id the workspace has no document for is left out.
+ * without deleted documents, 50 a page (`pageToken`; `pageSize` asks for up to
+ * 200), but `ids`: at most 100, repeated (`ids=a&ids=b`), of either origin,
+ * deleted included, in the order asked, on one page, with no `setId`,
+ * `pageToken` or `pageSize` (INVALID_ARGUMENT otherwise). An id the workspace
+ * has no document for is left out.
  */
 export type ListDocumentsQuery =
-  | { setId?: string; pageToken?: string }
+  | { setId?: string; pageToken?: string; pageSize?: string }
   | { ids: readonly string[] };
 
-/** helixwfev1ListFoundryDocumentsResponse: newest first, 50 a page. */
+/** helixwfev1ListFoundryDocumentsResponse: newest first, a page of them. */
 export type ListDocumentsResponse = {
   documents?: FoundryDocument[];
   nextPageToken?: string;
@@ -4320,8 +4373,9 @@ export type OntologyDocumentStatus =
 // [extractions.*]) name the sets whose documents they read for what they
 // hold; a document in a set of the scope no route names is stored, not read
 // (out_of_scope). Names are unique in the workspace, case and accents aside
-// (ALREADY_EXISTS); a workspace creates up to 20 sets; a set is deleted only
-// when it holds no document (FAILED_PRECONDITION).
+// (ALREADY_EXISTS); a workspace creates up to 20 sets hosted, any number on
+// a self-hosted install; a set is deleted only when it holds no document
+// (FAILED_PRECONDITION).
 // A connector's syncs make a set of their own per stream (`connector`): one
 // per connector and stream for as long as the connector lives, named by the
 // stream ("Notes"). It takes no place among the 20 or their names, and is
@@ -4358,21 +4412,11 @@ export type DocumentSetConnector = {
   connectorName?: string;
   // The connector's kind (granola, events); it never changes.
   connectorKind?: string;
-  // int64 µ$: what work no person started (refreshes, and extracts no one
-  // asked for) has spent extracting the set's documents this UTC month. "0"
-  // for a set without an allowance.
-  monthSystemUsdMicros?: string;
-  // int64 µ$: the set's allowance, the most that work may spend on it in a
-  // UTC month; set only for a set with one (an API source's). Once it is
-  // spent the set is paused.
-  maxMonthSystemUsdMicros?: string;
-  // Whether the set's syncs write no documents now: it holds some, and work
-  // no person started can spend no more extracting it this UTC month (its
-  // allowance, its workspace's for all its API sources, or the workspace's
-  // month's share for such work is spent). The graph keeps the pieces it
-  // extracted; the newest wait for next month or a load a person starts,
+  // Whether an API source's set's syncs write no documents now: it holds
+  // some, and work no person started has no AI left to extract it with. The
+  // graph keeps the pieces it extracted; the newest wait until it goes on,
   // and a sync a person starts (a text field's change) still writes them.
-  // False for a set without an allowance.
+  // False for any other kind's set.
   paused?: boolean;
 };
 
@@ -4994,16 +5038,20 @@ export type QuestionRating = {
 export type RateQuestionRequest = { rating: number; note?: string };
 
 /**
- * v1FoundryQuestionBudget: the workspace's own questions budget (separate
- * from loads'), and the caps every question runs under. Ask is refused once
- * what the month spent plus a question's cap passes the budget; a queued
- * question waits while running questions' reservations leave too little.
- * `unmetered`: its questions run on a model priced free, charged nothing, so
- * the money says nothing of what a question costs and the page names none.
+ * v1FoundryQuestionBudget: what bounds the workspace's questions: its month's
+ * budget (separate from loads'), where it has one, and the caps every
+ * question runs under. Ask is refused once what the month spent plus a
+ * question's cap passes the budget; a queued question waits while running
+ * questions' reservations leave too little. `unmetered`: no month's budget
+ * binds its questions (the deployment sets none, as a self-hosted install
+ * doesn't, or they run on a model priced free), so the page names no month's
+ * dollars.
  */
 export type QuestionBudget = {
   unmetered?: boolean;
-  // int64 millionths of a dollar, this calendar month (UTC).
+  // int64 millionths of a dollar, this calendar month (UTC). 0 on a metered
+  // budget: nothing may be spent, or the caller is a grantee with no budget of
+  // its own and the workspace's month binds, which it isn't told.
   monthlyUsdMicros?: string;
   spentUsdMicros?: string;
   reservedUsdMicros?: string;
@@ -5011,7 +5059,7 @@ export type QuestionBudget = {
   questionUsdMicros?: string;
   maxSteps?: number;
   maxWallSecs?: number;
-  // Per workspace.
+  // Per workspace; hourlyLimit is unset where questions an hour aren't limited.
   concurrentLimit?: number;
   hourlyLimit?: number;
 };
@@ -5224,6 +5272,8 @@ export type OntologyQuery = {
  * `finished` last. A call's `tool_result` has `evidence_id` for a read
  * recorded as evidence, `error` for a call that failed or was refused, and
  * neither for the `answer` or `cannot_answer` call that ended the question.
+ * The engine's `spent` events (contract 4.52.0) are the worker's alone: none
+ * is stored, so none is served.
  */
 export type AskEvent =
   // `provider` is the kind that serves `model` (contract 4.0.0); an engine
@@ -5589,6 +5639,9 @@ export type FoundryAgentThread = {
   // to work out from this, updatedAt and the auto-settle setting.
   settleMark?: "FOUNDRY_THREAD_SETTLE_SETTLED" | "FOUNDRY_THREAD_SETTLE_KEPT";
   settleMarkedAt?: string | null;
+  // When Foundry deletes it: set only on a thread that read its person's
+  // Gmail, which reads nothing but their mail from then on.
+  deletesAt?: string | null;
 };
 
 /**
@@ -5702,11 +5755,40 @@ export type FoundryAgentModel = {
 /**
  * v1FoundryAgentAsked: what a turn asked its person: 1 to 4 questions of
  * the Assistant's own (ids q1, q2, ...), or a generation's waiting round,
- * relayed as its agent wrote it, under its own ids (`generation` set).
+ * relayed as its agent wrote it, under its own ids (`generation` set). Or
+ * Google asked them, before it lets their mail be read (`gmail` set, and no
+ * questions).
  */
 export type FoundryAgentAsked = {
   questions?: AgentQuestion[];
   generation?: FoundryAgentAskedGeneration | null;
+  gmail?: FoundryAgentGmailApproval | null;
+};
+/**
+ * v1FoundryAgentGmailApproval: what Google asks a person before it lets
+ * Founder read some of their Gmail. Only a thread's own read (GET
+ * threads/{id}) fills `asks`, for its person, while they can be answered (a
+ * day at most, until the thread goes on): there, none is closed. Every other
+ * answer's are always missing.
+ */
+export type FoundryAgentGmailApproval = {
+  asks?: FoundryAgentGmailAsk[];
+};
+/**
+ * v1FoundryAgentGmailAsk: one of Google's questions, about one call of the
+ * turn (`id`, its tool_use_id). `message` (Markdown) and `title` are
+ * Google's words, holding what someone wrote in an email: untrusted, and
+ * never kept or sent on. All of a turn's are answered at once, each with
+ * `id` as questionId and one choice's value as its one option.
+ */
+export type FoundryAgentGmailAsk = {
+  id?: string;
+  // Google's name for the call: search_threads or get_thread.
+  tool?: string;
+  message?: string;
+  title?: string;
+  // Google's, in its order; DENY_ONCE refuses.
+  choices?: { value?: string; label?: string }[];
 };
 /**
  * v1FoundryAgentAskedGeneration: the generation whose round of questions a
@@ -5721,7 +5803,9 @@ export type FoundryAgentAskedGeneration = {
 /**
  * v1FoundryAgentAnswers: the person's answers to the questions `turnId`
  * asked, one per question at most; a question left out (only one that isn't
- * blocking) is left to the Assistant.
+ * blocking) is left to the Assistant. Google's (FoundryAgentGmailApproval)
+ * are all answered, and kept nowhere: a turn read back has none, so other
+ * choices take a client token of their own.
  */
 export type FoundryAgentAnswers = {
   turnId: string;
@@ -6133,8 +6217,19 @@ export type SendAgentMessageRequest = {
       // At most 4,000 characters.
       text: string;
       answers?: never;
+      // The thread's open emails Founder drafted, as their person left them
+      // on the page: at most 3, to an existing thread. A thread that can't
+      // take the message now refuses it (FOUNDRY_AGENT_THREAD_BUSY) rather
+      // than hold it, and one Founder changed since is
+      // FOUNDRY_GMAIL_DRAFT_CHANGED.
+      gmailDrafts?: FoundryGmailDraftEdit[];
     }
-  | { threadId: string; answers: FoundryAgentAnswers; text?: never }
+  | {
+      threadId: string;
+      answers: FoundryAgentAnswers;
+      text?: never;
+      gmailDrafts?: never;
+    }
 );
 /**
  * POST .../agent/turns/{turnId}:edit: a held turn's new text (at most
@@ -6243,6 +6338,8 @@ export const AGENT_REFUSALS = [
   "FOUNDRY_AGENT_QUESTIONS_CLOSED",
   // 5 messages already wait (held) in the thread.
   "FOUNDRY_AGENT_QUEUE_FULL",
+  // A message bringing an email Founder has changed since: read it again.
+  "FOUNDRY_GMAIL_DRAFT_CHANGED",
   // An edit of a turn that is no longer held.
   "FOUNDRY_AGENT_TURN_NOT_HELD",
 ] as const;
@@ -6250,12 +6347,14 @@ export type AgentRefusalReason = (typeof AGENT_REFUSALS)[number];
 
 /**
  * Why a turn ended (backend/agent StopReason): the model finished, it asked
- * its person (their answers come as the next turn), a cap (steps, wall
- * time, budget, its answer's length, its window), it declined, or it failed.
+ * its person (their answers come as the next turn), it drafted an email,
+ * which its card shows them, a cap (steps, wall time, budget, its answer's
+ * length, its window), it declined, or it failed.
  */
 export type AgentStopReason =
   | "answered"
   | "asked"
+  | "drafted"
   | "max_steps"
   | "wall_time"
   | "budget"
@@ -6270,7 +6369,12 @@ export type AgentStopReason =
  * time ran out, one the reply was writing at its length limit, one whose
  * input isn't JSON, one after the turn asked its person, a turn's Slack
  * searches past its 5, or a prepare or Analyst question after the turn
- * searched Slack.
+ * searched Slack; `mail_read`, any call but those that read Gmail, draft an
+ * email or ask its person in a thread that read their mail; `mail_calls`, a turn's searches of Gmail
+ * past its 5 or thread reads past its 10; `approval`, a read of Gmail that
+ * Google asks the person about first (and a question of the turn's own beside
+ * one); `unapproved`, one Google wanted their approval for and didn't have,
+ * whatever they chose.
  */
 export type AgentNotRunReason =
   | "calls"
@@ -6280,7 +6384,11 @@ export type AgentNotRunReason =
   | "input"
   | "asked"
   | "searches"
-  | "searched";
+  | "searched"
+  | "mail_read"
+  | "mail_calls"
+  | "approval"
+  | "unapproved";
 /**
  * A turn's events (FoundryAgentEvent.eventJson), each with its `type`: a
  * closed set the page parses without trust. Text is the model's, shown as
@@ -9348,6 +9456,292 @@ export type StartFoundrySlackUserSearchResponse = { authorizeUrl?: string };
 export type FinishFoundrySlackUserSearchRequest =
   | { code: string; state: string }
   | { error: string; state: string };
+
+/**
+ * v1FoundryGmailAvailability: whether a member may sign in to Gmail now, and
+ * Founder read as them. OFF: foundry.gmail doesn't list the workspace, Founder
+ * is off, or this is a standalone install. OWN_AI_PROVIDER: the workspace runs
+ * Founder on its own AI provider, which mail is never sent to.
+ */
+export type FoundryGmailAvailability =
+  | "FOUNDRY_GMAIL_AVAILABILITY_UNSPECIFIED"
+  | "FOUNDRY_GMAIL_AVAILABILITY_OFFERED"
+  | "FOUNDRY_GMAIL_AVAILABILITY_OFF"
+  | "FOUNDRY_GMAIL_AVAILABILITY_OWN_AI_PROVIDER";
+
+/**
+ * v1FoundryGmailState: where a person's sign-in stands. NEEDS_SIGN_IN: Google
+ * ended it; not signed in to again within 7 days, it is deleted with the
+ * threads that read mail through it.
+ */
+export type FoundryGmailState =
+  | "FOUNDRY_GMAIL_STATE_UNSPECIFIED"
+  | "FOUNDRY_GMAIL_STATE_NOT_CONNECTED"
+  | "FOUNDRY_GMAIL_STATE_CONNECTED"
+  | "FOUNDRY_GMAIL_STATE_NEEDS_SIGN_IN";
+
+/**
+ * v1FoundryGmail: a person's own Gmail sign-in (foundry.gmail, hosted only),
+ * which Founder reads their mail with as them, live, in their own threads,
+ * keeping none of it. No one else's is ever answered, to owners and admins
+ * either.
+ */
+export type FoundryGmail = {
+  availability?: FoundryGmailAvailability;
+  state?: FoundryGmailState;
+  // The address Founder reads; empty when not connected.
+  address?: string;
+  connectedAt?: string | null;
+  // Google lets Foundry manage drafts and send email as them, which it does
+  // only when they press Send.
+  sends?: boolean;
+  // Founder drafts emails in this workspace, and its people may send them.
+  sendOffered?: boolean;
+};
+
+/**
+ * v1FoundryGmailResponse: GET and DELETE .../foundry/gmail, and POST
+ * .../foundry/gmail:finish, every member for themselves. GET and DELETE answer
+ * while Gmail is off, so a sign-in kept from before shows and can be removed;
+ * DELETE deletes the threads that read mail too, NOT_FOUND without a sign-in.
+ */
+export type FoundryGmailResponse = { gmail?: FoundryGmail };
+
+/**
+ * FoundryServiceStartFoundryGmailBody: `send` asks Google to let Foundry
+ * manage drafts and send email as them too.
+ */
+export type StartFoundryGmailRequest = { send?: boolean };
+
+/**
+ * v1StartFoundryGmailResponse: POST .../foundry/gmail:start: Google's
+ * page asking to read their mail, returning to the site's /gmail/connected with
+ * a code and the state, which is bound to the caller and the workspace for ten
+ * minutes, once. FAILED_PRECONDITION: FOUNDRY_GMAIL_DISABLED,
+ * FOUNDRY_AGENT_DISABLED, FOUNDRY_GMAIL_OWN_AI_PROVIDER.
+ */
+export type StartFoundryGmailResponse = { authorizeUrl?: string };
+
+/**
+ * FoundryServiceFinishFoundryGmailBody: POST .../foundry/gmail:finish, what
+ * Google returned to /gmail/connected: the state with a code, or with Google's
+ * error (spends the state: FOUNDRY_GMAIL_CANCELLED, or
+ * FOUNDRY_GMAIL_BLOCKED_BY_ADMIN when their Google administrator refuses the
+ * app). FAILED_PRECONDITION, besides Start's: FOUNDRY_GMAIL_CONNECT_EXPIRED,
+ * FOUNDRY_GMAIL_REFUSED, FOUNDRY_GMAIL_SCOPES (reading mail wasn't ticked),
+ * FOUNDRY_GMAIL_OTHER_ACCOUNT (another Google account than the one signed in
+ * to: they disconnect that one first). Once Google ended a sign-in, another
+ * account's deletes the threads that read the old one's mail.
+ */
+export type FinishFoundryGmailRequest =
+  | { code: string; state: string }
+  | { error: string; state: string };
+
+/**
+ * v1FoundryGmailEmail: what a person sends: plain addresses (25 at most, To
+ * and Cc together) and plain text (a subject of 200 characters, a body of
+ * 10,000).
+ */
+export type FoundryGmailEmail = {
+  to?: string[];
+  cc?: string[];
+  subject?: string;
+  body?: string;
+};
+
+/**
+ * v1FoundryGmailDraftStatus. OPEN: it may be changed, sent or closed.
+ * SENDING: a Send holds it. ASKING: Google asks its person first; it may still
+ * be changed, sent or closed. SENT (Google took it: a bounce arrives in their
+ * inbox) and DONE (closed, unsent) are final.
+ */
+export type FoundryGmailDraftStatus =
+  | "FOUNDRY_GMAIL_DRAFT_STATUS_UNSPECIFIED"
+  | "FOUNDRY_GMAIL_DRAFT_STATUS_OPEN"
+  | "FOUNDRY_GMAIL_DRAFT_STATUS_SENDING"
+  | "FOUNDRY_GMAIL_DRAFT_STATUS_ASKING"
+  | "FOUNDRY_GMAIL_DRAFT_STATUS_SENT"
+  | "FOUNDRY_GMAIL_DRAFT_STATUS_DONE";
+
+/**
+ * v1FoundryGmailDraftRefusal: why the last Send sent nothing. GONE alone may
+ * have been sent: its copy in their Gmail drafts is gone. CLEANED comes in
+ * the answer to that Send alone, with the email Foundry took hidden
+ * characters out of, unsaved.
+ */
+export type FoundryGmailDraftRefusal =
+  | "FOUNDRY_GMAIL_DRAFT_REFUSAL_UNSPECIFIED"
+  | "FOUNDRY_GMAIL_DRAFT_REFUSAL_DENIED"
+  | "FOUNDRY_GMAIL_DRAFT_REFUSAL_BLOCKED"
+  | "FOUNDRY_GMAIL_DRAFT_REFUSAL_LIMIT"
+  | "FOUNDRY_GMAIL_DRAFT_REFUSAL_REFUSED"
+  | "FOUNDRY_GMAIL_DRAFT_REFUSAL_AWAY"
+  | "FOUNDRY_GMAIL_DRAFT_REFUSAL_BELOW"
+  | "FOUNDRY_GMAIL_DRAFT_REFUSAL_LARGE"
+  | "FOUNDRY_GMAIL_DRAFT_REFUSAL_DIFFERS"
+  | "FOUNDRY_GMAIL_DRAFT_REFUSAL_SENDER"
+  | "FOUNDRY_GMAIL_DRAFT_REFUSAL_GONE"
+  | "FOUNDRY_GMAIL_DRAFT_REFUSAL_SIGNED_OUT"
+  | "FOUNDRY_GMAIL_DRAFT_REFUSAL_APPROVAL"
+  | "FOUNDRY_GMAIL_DRAFT_REFUSAL_CLEANED";
+
+/**
+ * v1FoundryGmailDraftLineKind: what a line points out: an address another in
+ * the thread shares its name with, one that isn't in the thread, one Founder
+ * found for a new email, one the person never wrote to in a thread they wrote
+ * in, or in one they never did; what else Founder read; a link Founder added;
+ * an earlier version, of this draft or another of the chat, may have been sent.
+ */
+export type FoundryGmailDraftLineKind =
+  | "FOUNDRY_GMAIL_DRAFT_LINE_KIND_UNSPECIFIED"
+  | "FOUNDRY_GMAIL_DRAFT_LINE_KIND_SAME_NAME"
+  | "FOUNDRY_GMAIL_DRAFT_LINE_KIND_OUTSIDER"
+  | "FOUNDRY_GMAIL_DRAFT_LINE_KIND_FOUND"
+  | "FOUNDRY_GMAIL_DRAFT_LINE_KIND_NEW_IN_THREAD"
+  | "FOUNDRY_GMAIL_DRAFT_LINE_KIND_FIRST_TIME"
+  | "FOUNDRY_GMAIL_DRAFT_LINE_KIND_OTHER_READS"
+  | "FOUNDRY_GMAIL_DRAFT_LINE_KIND_LINK"
+  | "FOUNDRY_GMAIL_DRAFT_LINE_KIND_MAYBE_SENT";
+
+/**
+ * v1FoundryGmailDraftLine: one thing its person should check, in Foundry's
+ * words. One with an address shows while that is in To or Cc, and one with a
+ * host while the body holds it.
+ */
+export type FoundryGmailDraftLine = {
+  kind?: FoundryGmailDraftLineKind;
+  text?: string;
+  // Else a quiet note.
+  warning?: boolean;
+  address?: string;
+  host?: string;
+};
+
+/**
+ * v1FoundryGmailSending: whether Google lets Foundry send a person's email
+ * now. NEEDS_PERMISSION and NEEDS_SIGN_IN: gmail:start with send. OFF: Foundry
+ * doesn't send in this workspace.
+ */
+export type FoundryGmailSending =
+  | "FOUNDRY_GMAIL_SENDING_UNSPECIFIED"
+  | "FOUNDRY_GMAIL_SENDING_READY"
+  | "FOUNDRY_GMAIL_SENDING_NEEDS_PERMISSION"
+  | "FOUNDRY_GMAIL_SENDING_NEEDS_SIGN_IN"
+  | "FOUNDRY_GMAIL_SENDING_OFF";
+
+/**
+ * v1FoundryGmailDraftQuestion: what Google asks before it lets a Send go on:
+ * of create_draft or send_message (`tool`). `message` (Markdown) and `title`
+ * are Google's words, holding what the email says: untrusted.
+ */
+export type FoundryGmailDraftQuestion = {
+  id?: string;
+  tool?: string;
+  message?: string;
+  title?: string;
+  // Google's, in its order; DENY_ONCE refuses.
+  choices?: { value?: string; label?: string }[];
+};
+
+/**
+ * v1FoundryGmailDraft: an email Founder drafted for a person, whom alone it is
+ * answered to. Every text of it is untrusted: Founder's, or from an email.
+ */
+export type FoundryGmailDraft = {
+  id?: string;
+  // Founder's thread, and the turn that last drafted it, which shows its card.
+  threadId?: string;
+  turnId?: string;
+  status?: FoundryGmailDraftStatus;
+  // Up by one at every change of the email, and once a Send found something
+  // to read before another (BELOW, GONE).
+  revision?: number;
+  // Without a body once sent.
+  email?: FoundryGmailEmail;
+  // It answers a message, whose thread gives its subject.
+  reply?: boolean;
+  // Text Gmail puts under the body, which goes too: of a reply, the email it
+  // answers, until a Send finds something else there (BELOW), then all of that.
+  below?: string;
+  // Founder's word on it.
+  why?: string;
+  // The person's last version, while Founder has changed it since.
+  before?: FoundryGmailEmail | null;
+  // Who is in the thread a reply answers, named as the thread names them,
+  // which anyone may forge. Only while OPEN or ASKING, as the lines.
+  people?: { address?: string; name?: string }[];
+  lines?: FoundryGmailDraftLine[];
+  // Set exactly while ASKING.
+  question?: FoundryGmailDraftQuestion | null;
+  refusal?: FoundryGmailDraftRefusal;
+  // An earlier draft of it stayed, or may have, in their Gmail.
+  copies?: boolean;
+  // The address it is sent from.
+  address?: string;
+  sending?: FoundryGmailSending;
+  // Their Gmail's drafts and sent mail, and the thread it was sent in when
+  // Google said.
+  draftsUrl?: string;
+  sentUrl?: string;
+  threadUrl?: string;
+  // Its email's last change; while SENDING, when that Send began.
+  updatedAt?: string | null;
+};
+
+/** v1FoundryGmailDraftResponse: GET .../agent/gmail-drafts/{id}, and its :send and :close. */
+export type FoundryGmailDraftResponse = { draft?: FoundryGmailDraft };
+
+/**
+ * FoundryServiceSendFoundryGmailDraftBody: the revision shown, with the whole
+ * email exactly as the page shows it, or the person's answer to Google's
+ * question. FAILED_PRECONDITION: FOUNDRY_GMAIL_DRAFT_CHANGED (read it again),
+ * FOUNDRY_GMAIL_QUESTION_CLOSED, FOUNDRY_GMAIL_NEEDS_SENDING,
+ * FOUNDRY_GMAIL_NEEDS_SIGN_IN, FOUNDRY_GMAIL_SEND_DISABLED.
+ */
+export type SendFoundryGmailDraftRequest = { revision: number } & (
+  | { email: Required<FoundryGmailEmail> }
+  | { answer: { questionId: string; value: string } }
+);
+
+/**
+ * FoundryServiceCloseFoundryGmailDraftBody: the revision shown and the email
+ * as the page shows it, which the closed draft keeps.
+ * FOUNDRY_GMAIL_DRAFT_CHANGED on another revision.
+ */
+export type CloseFoundryGmailDraftRequest = {
+  revision: number;
+  email: Required<FoundryGmailEmail>;
+};
+
+/** v1FoundryGmailDraftEdit: an open draft as its person left it, which a message brings. */
+export type FoundryGmailDraftEdit = {
+  id: string;
+  revision: number;
+  email: Required<FoundryGmailEmail>;
+  // The message is about this draft.
+  steer?: boolean;
+};
+
+/**
+ * helix_foundry_gmail_draft's call and output as the events keep them: ids
+ * alone, never a word of the email.
+ */
+export type AgentMailDraftOutput = { draft_id: string; revision: number };
+
+/**
+ * helix_foundry_gmail_search's output as the ToolReturned event keeps it
+ * (backend agent.MailSearchSummary): how many threads it found and their links
+ * in the person's Gmail, never a subject, an address or a word of the mail.
+ * Parsed without trust.
+ */
+export type AgentMailSearchSummary = { found: number; links?: string[] };
+
+/**
+ * helix_foundry_gmail_read_thread's output as the ToolReturned event keeps it
+ * (backend agent.MailThreadSummary): how many messages it read and the thread's
+ * link. Parsed without trust.
+ */
+export type AgentMailThreadSummary = { messages: number; links?: string[] };
 
 /**
  * helix_foundry_slack_search's output as the ToolReturned event keeps it

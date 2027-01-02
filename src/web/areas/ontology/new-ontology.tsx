@@ -4,21 +4,20 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowRight,
   Check,
-  CreditCard,
   Database,
-  Plus,
   RotateCcw,
   Shapes,
   Sparkles,
 } from "lucide-react";
-import { LOCAL, SELF_HOSTED, TEAM } from "../../../shared/deployment";
+import { LOCAL, TEAM } from "../../../shared/deployment";
 import { isRecord } from "../../../shared/json";
 import type { PreparedSource } from "../../../shared/prepared-setup";
 import type {
   FoundryCompanyResearch,
   FoundryEventSourceMode,
 } from "../../../shared/wfe";
-import { ApiError, refusalOf, errorText } from "../../api";
+import { NO_WORKSPACE_SUBSCRIPTION } from "../../../shared/wfe";
+import { ApiError, refusalOf, refusedFor, errorText } from "../../api";
 import {
   Button,
   ButtonLink,
@@ -47,8 +46,7 @@ import {
   documentSetQueries,
 } from "../documents/documents-api";
 import { AiGate, useAiConfigured } from "../workspace/ai-gate";
-import { DASHBOARD_URL } from "../workspace/members";
-import { CreateWorkspaceDialog } from "../workspace/create-workspace";
+import { ContactHelix } from "../../shell/feedback";
 import { AgentSetup } from "./agent-setup";
 import { CompanyPanel } from "./company-step";
 import { createDatabase, createProject, databasesQuery } from "./databases-api";
@@ -62,21 +60,17 @@ import { goalData } from "./goal-prompt";
 import { PlanAdvice } from "./plan-advice";
 import { adviceRequest } from "./plan-forms";
 import {
-  WORKSPACE_GATES,
   STEP_COPY,
   companyDomain,
   companyFlow,
   databaseChoices,
+  eventSourceLinks,
   databasePlan,
-  isNoSubscription,
   newDatabase,
   newOntologyWizard,
-  pausedLine,
   slugify,
   stepSummary,
-  workspaceGate,
   type CompanyFlow,
-  type WorkspaceGate,
   type DatabasePick,
   type MadeResources,
   type WizardStepId,
@@ -409,14 +403,21 @@ function Wizard() {
   // Onboarding asks how to start until the user picks Set up here, or a
   // link (a step, a connector's form, an API source's token) says so.
   const [own, setOwn] = useState(() =>
-      ["step", "add", "event_source", "sign_in", "connected"].some((k) =>
-        params.has(k),
-      ),
+      [
+        "step",
+        "add",
+        "event_source",
+        "add_event_source",
+        "sign_in",
+        "connected",
+      ].some((k) => params.has(k)),
     ),
     [adding, setAdding] = useState(() => params.get("add")),
     // The sign-in an agent's link names, for its form.
     [signIn] = useState(() => params.get("sign_in")),
     // The API source a token link opens the send panel of.
+    // The API source its own setup starts an ontology from.
+    [adds] = useState(() => eventSourceLinks(params.get("add_event_source"))),
     [sending, setSending] = useState(() =>
       params.get("token") === "new" ? params.get("event_source") : null,
     );
@@ -424,6 +425,7 @@ function Wizard() {
     const read = [
       "add",
       "event_source",
+      "add_event_source",
       "token",
       "sign_in",
       "connected",
@@ -450,9 +452,6 @@ function Wizard() {
         : undefined,
     [databases.data, ontologies.data],
   );
-  // Helix's billing gate on the workspace, from its databases: a new one
-  // would be paused too, so the review offers billing instead.
-  const gate = choices && workspaceGate(choices);
   // A read the review's database waits for that failed, for it to say so.
   const readFailed =
     (!databases.data && databases.error) ||
@@ -505,13 +504,15 @@ function Wizard() {
     // here does (every synced one, when none was chosen, includes it).
     [chosen, setChosen] = useState<Set<string> | null>(() => {
       const connected = params.get("connected");
+      // Started from an API source, it reads that alone until told more.
+      if (adds.length && !saved.connectorIds) return new Set();
       return (
         saved.connectorIds &&
         new Set([...saved.connectorIds, ...(connected ? [connected] : [])])
       );
     }),
     [chosenEvents, setChosenEvents] = useState<EventChoices | null>(
-      () => new Map(saved.eventSources),
+      () => new Map([...saved.eventSources, ...adds]),
     ),
     [chosenSets, setChosenSets] = useState<Set<string> | null>(
       new Set(saved.setIds),
@@ -769,23 +770,23 @@ function Wizard() {
   useEffect(() => {
     if (shown) trackEvent("ontology_step_shown", { step: shown, first });
   }, [shown, first]);
-  // The review in a workspace Helix's billing gate pauses, its database not
-  // yet one that takes queries (a new one, none chosen, or a paused one
-  // restored): it offers billing, or a new Foundry workspace.
-  const gated: WorkspaceGate | null =
-    (shown === "review" &&
-      gate &&
-      !(
-        database?.kind === "existing" &&
-        choices?.some(
-          (c) => c.tenantId === database.tenantId && !c.usedBy && !c.paused,
-        )
-      ) &&
-      gate) ||
-    null;
+  // The review in a workspace whose databases are paused, as a new one would
+  // be, while its database isn't one that takes queries (a new one, none
+  // chosen, or a paused one restored).
+  const gated =
+    shown === "review" &&
+    !!choices?.some((c) => c.paused === "workspace") &&
+    !(
+      database?.kind === "existing" &&
+      choices.some(
+        (c) => c.tenantId === database.tenantId && !c.usedBy && !c.paused,
+      )
+    );
   useEffect(() => {
-    if (gated) trackEvent("ontology_database_paused", { gate: gated });
+    if (gated) trackEvent("ontology_database_paused");
   }, [gated]);
+  // Helix would pause a new database, or refused to make it.
+  const noDatabase = gated || refusedFor(error, NO_WORKSPACE_SUBSCRIPTION);
   const crumbs = onboarding
       ? undefined
       : [{ label: "Ontologies", to: paths.ontologies() }],
@@ -933,7 +934,9 @@ function Wizard() {
     } catch (e) {
       setError(e);
       trackEvent("ontology_create_failed", {
-        reason: isNoSubscription(e) ? "no_subscription" : refusalOf(e),
+        reason: refusedFor(e, NO_WORKSPACE_SUBSCRIPTION)
+          ? "no_subscription"
+          : refusalOf(e),
       });
       void qc.invalidateQueries({ queryKey: [id, "databases"] });
     } finally {
@@ -1074,7 +1077,7 @@ function Wizard() {
               Foundry creates {ontologyName || "the ontology"} on{" "}
               {database?.kind === "existing"
                 ? "the database you chose"
-                : gate
+                : gated
                   ? "a database that takes queries"
                   : "a new Helix database"}
               {planning
@@ -1272,19 +1275,27 @@ function Wizard() {
                   {step.state.reason}
                 </p>
               )}
-              {gated && (
-                <BillingCallout
-                  title="Helix has paused this workspace’s queries"
-                  text={WORKSPACE_GATES[gated].text}
-                  action={WORKSPACE_GATES[gated].action}
-                  lapsed={WORKSPACE_GATES[gated].lapsed}
-                  onExisting={
-                    choices?.some((c) => !c.usedBy && !c.paused)
-                      ? () => {
-                          setDatabase({ kind: "existing", tenantId: "" });
-                          setAdvanced(true);
-                        }
-                      : undefined
+              {step.id === "review" && noDatabase && (
+                <Callout
+                  icon={Database}
+                  tone="danger"
+                  title="Foundry couldn’t make a new database for this workspace"
+                  action={
+                    <span className="on-card-actions">
+                      <ContactHelix size="sm" />
+                      {choices?.some((c) => !c.usedBy && !c.paused) && (
+                        <Button
+                          size="sm"
+                          onClick={() => {
+                            setDatabase({ kind: "existing", tenantId: "" });
+                            setAdvanced(true);
+                            setError(null);
+                          }}
+                        >
+                          Use an existing one
+                        </Button>
+                      )}
+                    </span>
                   }
                 />
               )}
@@ -1314,29 +1325,11 @@ function Wizard() {
               {step.id === "review" && aiReady === false && (
                 <AiGate action="Its first draft" />
               )}
-              {step.id === "review" &&
-                error !== null &&
-                (isNoSubscription(error) ? (
-                  <BillingCallout
-                    title="A new database needs a Helix plan"
-                    text="This workspace has no active Helix plan, which a database on the shared cluster needs. Choose a plan in the Helix dashboard, or create a new Foundry workspace, which comes with a free Helix plan."
-                    action={WORKSPACE_GATES.no_plan.action}
-                    lapsed
-                    onExisting={
-                      choices?.some((c) => !c.usedBy && !c.paused)
-                        ? () => {
-                            setDatabase({ kind: "existing", tenantId: "" });
-                            setAdvanced(true);
-                            setError(null);
-                          }
-                        : undefined
-                    }
-                  />
-                ) : (
-                  <p className="hf-form-error" role="alert">
-                    {message || "Couldn’t create the ontology."}
-                  </p>
-                ))}
+              {step.id === "review" && error !== null && !noDatabase && (
+                <p className="hf-form-error" role="alert">
+                  {message || "Couldn’t create the ontology."}
+                </p>
+              )}
               <div className="hf-form-actions">
                 {wizard.back ? (
                   <Button onClick={() => go(wizard.back!)}>Back</Button>
@@ -1389,74 +1382,6 @@ function Wizard() {
   );
 }
 
-/**
- * What the review offers when Helix's billing keeps this workspace from a
- * database that takes queries: the Helix dashboard's billing (`action`), a
- * database of the workspace that still takes them (`onExisting`, when there
- * is one) and, when its plan has lapsed (`lapsed`), a new Foundry
- * workspace, which comes with a free Helix plan: the wizard starts afresh
- * there. Never a new database here: Helix refuses it, or pauses it too.
- */
-function BillingCallout({
-  title,
-  text,
-  action,
-  lapsed,
-  onExisting,
-}: {
-  title: string;
-  text: string;
-  action: string;
-  lapsed: boolean;
-  onExisting?: () => void;
-}) {
-  const { slug } = useWorkspace(),
-    navigate = useNavigate(),
-    [creating, setCreating] = useState(false);
-  return (
-    <>
-      <Callout
-        icon={CreditCard}
-        tone="danger"
-        title={title}
-        text={text}
-        action={
-          <span className="on-card-actions">
-            <a
-              className="hf-btn hf-btn--secondary hf-btn--sm"
-              href={`${DASHBOARD_URL}/${encodeURIComponent(slug)}/billing`}
-              target="_blank"
-              rel="noreferrer"
-            >
-              {action}
-            </a>
-            {lapsed && !SELF_HOSTED && (
-              <Button size="sm" icon={Plus} onClick={() => setCreating(true)}>
-                Create a new Foundry workspace
-              </Button>
-            )}
-            {onExisting && (
-              <Button size="sm" onClick={onExisting}>
-                Use an existing one
-              </Button>
-            )}
-          </span>
-        }
-      />
-      {creating && (
-        <CreateWorkspaceDialog
-          onClose={() => setCreating(false)}
-          onCreated={(id) =>
-            navigate(
-              `${paths.newOntology()}?workspace=${encodeURIComponent(id)}`,
-            )
-          }
-        />
-      )}
-    </>
-  );
-}
-
 // What the steps along the top are called: short enough for one row.
 const STEP_LABELS: Record<WizardStepId, string> = {
   company: "Your company",
@@ -1472,10 +1397,9 @@ const NEW_PROJECT = "__new";
  * as the ontology, in the workspace's first project or a new one named as
  * the workspace, newDatabase), its project and name editable, or a live
  * database of the workspace's not used by another ontology (an existing
- * pick with no tenant until one is chosen). A database whose queries
- * Helix's billing pauses shows why, and can't be chosen; while the
- * workspace's are paused, a new one isn't offered: it would be paused too,
- * or Helix refuses it.
+ * pick with no tenant until one is chosen). A database whose queries are
+ * paused says so and can't be chosen; while the workspace's all are, a new
+ * one isn't offered.
  */
 function DatabasePanel({
   ontology,
@@ -1495,7 +1419,7 @@ function DatabasePanel({
     [databases.data, ontologies.data],
   );
   const projects = (databases.data || []).map((p) => p.project);
-  const gated = !!workspaceGate(choices);
+  const gated = choices.some((c) => c.paused === "workspace");
   const shown = gated ? "existing" : (pick?.kind ?? "new");
   // The new database's fields, as typed or as they start.
   const fresh =
@@ -1566,7 +1490,7 @@ function DatabasePanel({
                         {c.usedBy
                           ? ` · used by ${c.usedBy}`
                           : c.paused
-                            ? ` · queries paused: ${pausedLine(c.paused)}`
+                            ? " · queries paused"
                             : c.createdAt && (
                                 <RelativeTime
                                   value={c.createdAt}
@@ -1590,7 +1514,7 @@ function DatabasePanel({
                 ? "Create one here: it is kept in the Helix that runs with Foundry on this computer."
                 : TEAM
                   ? "Create one here: it is kept in the Helix that runs with this Foundry."
-                  : "Create one here: it goes on Helix’s shared cluster."
+                  : "Create one here: Helix runs it for you."
             }
             action={
               <Button onClick={() => onPick(null)}>Create a database</Button>
@@ -1661,7 +1585,7 @@ function DatabasePanel({
                 ? "It is kept in the Helix that runs with Foundry on this computer."
                 : TEAM
                   ? "It is kept in the Helix that runs with this Foundry."
-                  : "It goes on Helix’s shared cluster and uses your workspace’s Helix plan."}
+                  : "Helix runs it for you."}
             </small>
           </label>
         </div>

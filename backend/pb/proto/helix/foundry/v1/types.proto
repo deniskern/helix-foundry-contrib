@@ -17,12 +17,12 @@ enum FoundryTier {
   FOUNDRY_TIER_MAX = 3;
 }
 
-// FoundryPlan is a workspace's Foundry plan as the billing system reports it now.
+// FoundryPlan is where a workspace stands with its Foundry plan now.
 message FoundryPlan {
   FoundryTier tier = 1;
   // A paid tier with an unpaid invoice.
   bool past_due = 2;
-  // End of the paid period; unset on Free.
+  // End of the paid period; unset while nothing is paid.
   google.protobuf.Timestamp current_period_end = 3;
   // The paid tier ends at current_period_end unless resumed.
   bool cancel_at_period_end = 4;
@@ -30,6 +30,39 @@ message FoundryPlan {
   string code = 5;
   string display_name = 6;
   FoundrySyncRules sync = 7;
+  // Unset while the workspace pays, or is on the plan nobody buys.
+  oneof state {
+    FoundryTrial trial = 8;
+    FoundryPlanEnded ended = 9;
+  }
+  // With a paid tier, the code of the plan the workspace goes on with if this
+  // one isn't renewed: one it is switching to at current_period_end (with
+  // cancel_at_period_end), or free. Empty when it then may start no new work,
+  // and while nothing is paid.
+  string next_plan_code = 10;
+}
+
+// FoundryTrial is a trial of a sold plan. The plan above is the one being
+// tried, or, while starts_at is ahead, still the one the workspace has.
+message FoundryTrial {
+  google.protobuf.Timestamp starts_at = 1;
+  google.protobuf.Timestamp ends_at = 2;
+}
+
+// FoundryPlanEnded is a workspace that may start no new work: what it holds
+// stays readable, and buying a plan starts it again. The plan above is the
+// last one it was on.
+message FoundryPlanEnded {
+  google.protobuf.Timestamp at = 1;
+  FoundryPlanEndedWhy why = 2;
+}
+
+enum FoundryPlanEndedWhy {
+  FOUNDRY_PLAN_ENDED_WHY_UNSPECIFIED = 0;
+  FOUNDRY_PLAN_ENDED_WHY_TRIAL_OVER = 1;
+  FOUNDRY_PLAN_ENDED_WHY_PAID_OVER = 2;
+  // No trial was given: the workspace's owner had one in another workspace.
+  FOUNDRY_PLAN_ENDED_WHY_PERSON_HAD_TRIAL = 3;
 }
 
 // FoundrySyncRules is how often a plan syncs connectors and refreshes graphs.
@@ -52,7 +85,8 @@ message FoundryCatalogPlan {
   string display_name = 2;
   // False for Free and for a plan the deployment does not sell.
   bool sold = 3;
-  repeated string kinds = 4;
+  // No longer set: every plan has the sources ListConnectorKinds lists.
+  repeated string kinds = 4 [deprecated = true];
   FoundrySyncRules sync = 5;
 }
 
@@ -65,8 +99,10 @@ message ConnectorKind {
   // dealhub, apollo, rest, ebay, clay or events.
   string kind = 1;
   string display_name = 2;
-  bool requires_pro = 3;
-  // False when the workspace's plan does not include the kind.
+  // No longer set: no kind needs a plan.
+  bool requires_pro = 3 [deprecated = true];
+  // Always true: only the kinds the deployment offers are listed, the same on
+  // every plan. Sites from before that read it.
   bool available = 4;
   // What a customer sets up for the kind: s3 where role access is configured,
   // github where connectors sign in through Helix Foundry's GitHub App,
@@ -77,8 +113,8 @@ message ConnectorKind {
     GitHubConnectorSetup github = 8;
     SlackConnectorSetup slack = 9;
   }
-  // The lowest catalog plan that includes the kind.
-  string plan_code = 6;
+  // No longer set: every plan has the kind.
+  string plan_code = 6 [deprecated = true];
   // True when the caller can connect the kind by signing in at its provider
   // (StartConnectorSignIn) instead of entering a key.
   bool sign_in = 7;
@@ -133,6 +169,12 @@ message S3ConnectorConfig {
   }
   // Tables to sync; empty means every table.
   repeated string tables = 6;
+  // A JSON file that is one object is read as one record, the lists in it
+  // kept, unless it is an API's answer: a list, and fields that only
+  // describe it. False reads the object's one list of records and drops the
+  // rest of it, as every connection made before this choice does. Unset is
+  // true in a new connection, and in an update keeps what the connection has.
+  optional bool whole_records = 7;
 }
 
 message S3RoleAuth {
@@ -673,8 +715,14 @@ message EventsConnectorConfig {
   // What each piece is, for people and Foundry's agent; at most 1000
   // characters. Absent on update leaves it unchanged.
   optional string description = 1;
-  // Output only: the top-level fields its pieces have carried, by name, each
-  // with the JSON type it holds. Ignored on create and update.
+  // The source's top-level fields, by name, each with the JSON type it
+  // holds: those declared here and those its pieces have carried. On create,
+  // they say what its pieces will carry: a piece that holds one as another
+  // type is refused, one may leave a field out, and one may add fields. None
+  // learns every field from what is sent. On update, they replace the
+  // declared fields of a source nothing was ever sent to (none leaves them
+  // unchanged); after its first send any but those it has are refused with
+  // FAILED_PRECONDITION. A type of null is decided by the first value.
   repeated EventSourceField fields = 2;
   // The top-level field holding each piece's text: the body of the piece's
   // document in the source's own set, which entity extraction reads. It
@@ -684,6 +732,11 @@ message EventsConnectorConfig {
   // source then has no documents and no extraction. Changing it re-renders
   // the newest pieces in one full sync.
   optional string text_field = 3;
+  // The field of its maker's records whose value is each piece's id, for the
+  // code its page writes: "id" when they carry it under that name, beside
+  // the data. Foundry reads the id from the piece, never by this name.
+  // Absent on update leaves it unchanged; "" clears it.
+  optional string id_field = 4;
 }
 
 // ClayConnectorConfig is a Clay source: the rows of a Clay table, which an
@@ -959,13 +1012,17 @@ message AmazonSellerConnectorConfig {
   // the stock is in), storage_fees, long_term_storage_fees,
   // storage_overage_fees, reimbursements, removal_orders,
   // removal_shipments, stranded_inventory and replacements (North America
-  // and India), and the Selling Partner Insights streams seller_feedback
-  // and seller_performance. Each report stream adds reports to every full
+  // and India), the Selling Partner Insights streams seller_feedback and
+  // seller_performance, and vat_transactions (each movement's tax country,
+  // VAT rate and invoice number, without the buyer's details), which takes
+  // the restricted Tax Invoicing role and holds every store Amazon reports
+  // VAT for (Europe, the UK, Saudi Arabia and the UAE), whichever of them
+  // marketplace_ids names. Each report stream adds reports to every full
   // read, at Amazon's pace of about one a minute.
   repeated string extra_tables = 7;
   // Months a dated report stream's full read asks for, 1 to 18 (0 is 3),
   // this month counted: the months before them are kept as read, never
-  // asked for again.
+  // asked for again. vat_transactions always reads at least 2.
   int32 report_months = 8;
 }
 
@@ -1781,9 +1838,10 @@ message OntologyPlan {
   optional int64 max_usd_micros = 10;
   bool load_when_done = 11;
   // Why it holds, set exactly while state is holding: review, failed,
-  // capped, exports_wanted, ceiling, driver_gone, refused, too_large or
-  // paused; the entry it is about, and what to say (a failed step's error,
-  // a refusal's words), which may be empty.
+  // capped, exports_wanted, ceiling, driver_gone, refused, too_large, paused
+  // or allowance (the AI its plan includes is used up: it goes on by itself
+  // once there is more); the entry it is about, and what to say (a failed
+  // step's error, a refusal's words), which may be empty.
   string hold_reason = 12;
   int32 hold_entry = 13;
   string hold_detail = 14;
@@ -2099,9 +2157,10 @@ message OntologyGeneration {
   // Which round of questions questions are, from 1 (0 without questions):
   // each answer lets the agent ask again. AnswerOntologyGeneration names it.
   int32 question_round = 26;
-  // How many other generations and revisions, of any workspace, the worker
+  // How many of the workspace's other generations and revisions the worker
   // takes before this one: those running and those queued to start earlier.
-  // A number only. Set only by GetOntologyGeneration, while status is queued.
+  // Workspaces take turns, so with none ahead it still may wait its turn. Set
+  // only by GetOntologyGeneration, while status is queued.
   optional int32 queue_ahead = 27;
   // What an AI draft's agent has done so far, written every few seconds
   // while it runs and kept once it ends; unset for a sample, a revision,
@@ -2497,14 +2556,15 @@ enum FoundryDeepReadUnavailable {
   // The workspace's provider has no way to send pictures here: an
   // OpenAI-compatible server, Cohere or Ollama.
   FOUNDRY_DEEP_READ_UNAVAILABLE_PROVIDER = 4;
-  // The month's deep read budget left is less than its worst case.
+  // The month's deep read budget has less left than its worst case; never
+  // where there is no such budget.
   FOUNDRY_DEEP_READ_UNAVAILABLE_BUDGET = 5;
 }
 
 // FoundryDeepReadQuote is whether a PDF can be read with AI, and what it
 // would cost: its pages at the extraction model's prices. A quote is an
 // estimate: a page's text is what it costs, and its worst case, every page
-// writing max_page_output_tokens, is what the month's budget holds back.
+// writing max_page_output_tokens, is what a month's budget holds back.
 message FoundryDeepReadQuote {
   bool available = 1;
   // Why not, when not available.
@@ -2519,19 +2579,23 @@ message FoundryDeepReadQuote {
   int64 estimate_usd_micros = 5;
   int64 max_usd_micros = 6;
   // What the month's deep read budget has left, after what live deep reads
-  // hold back.
+  // hold back: 0 once nothing is, and where unmetered or with no model.
   int64 month_left_usd_micros = 7;
   // The model that reads it: the workspace's extraction model.
   string model = 8;
   // The deep read already there: READING, READY or FAILED (asking again
   // after a failure reads it again).
   FoundryFileReadState existing = 9;
+  // No month's budget binds deep reads, as on a self-hosted install unless
+  // its owner sets one. Unset is metered.
+  bool unmetered = 10;
 }
 
 // FoundryFileReadError is why a file can't be read.
 message FoundryFileReadError {
-  // too_large (past a reading limit: a PDF of more than 150 pages, or whose
-  // text is past 1 MiB) or unsupported (not what its type says; a PDF that
+  // too_large (past a reading limit: a PDF of more pages than are read here,
+  // foundry.documents.worker.max_pages, 150 hosted, or whose text is past
+  // 1 MiB) or unsupported (not what its type says; a PDF that
   // is damaged, encrypted, or scanned with no text, whose message is
   // "Scanned PDF: no text to read").
   string code = 1;
@@ -3184,10 +3248,10 @@ message FoundryQuestion {
   // holds it back, "waiting: ...". Unset while an attempt claimed from the
   // queue runs.
   string error = 9;
-  // What its attempts were charged, in millionths of a US dollar: on a priced
-  // model an attempt that began and stopped before its result is charged the
-  // question's cap, since what it spent is unknown, so this can be more than
-  // its result's usage. A model priced free is charged nothing.
+  // What its attempts were charged, in millionths of a US dollar: each what it
+  // spent, one that stopped before its result included, as it last said, so
+  // this can be more than its result's usage. A model priced free is charged
+  // nothing.
   int64 usd_micros = 10;
   // The seq of its newest event; 0 before any.
   int32 last_seq = 11;
@@ -3201,7 +3265,7 @@ message FoundryQuestion {
   // with attempts above 0 is waiting to be retried, and error says why,
   // unless a workspace limit holds it back (an error starting "waiting: ").
   int32 attempts = 16;
-  // What a running question holds back of the month's budget: its cap, until
+  // What a running question holds back of a month's budget: its cap, until
   // its attempt finds it runs on a model priced free, which holds back none.
   int64 reserved_micros = 17;
   // The day it is answered as of, YYYY-MM-DD; empty for when it was asked.
@@ -3244,14 +3308,16 @@ message FoundryQuestionRating {
   google.protobuf.Timestamp rated_at = 3;
 }
 
-// FoundryQuestionBudget is a workspace's questions budget this calendar
-// month (UTC), apart from its loads', and the caps every question runs
-// under. A question is refused when what the month spent plus its cap passes
-// the budget, and waits, queued, while running questions' reservations
-// leave too little. On a model priced free (unmetered) nothing is charged, so
-// only the counts bind.
+// FoundryQuestionBudget is what bounds a workspace's questions: its budget
+// this calendar month (UTC), apart from its loads', where it has one, and
+// the caps every question runs under. A question is refused when what the
+// month spent plus its cap passes the budget, and waits, queued, while
+// running questions' reservations leave too little. Unmetered, no month's
+// budget binds them, so only the counts do.
 message FoundryQuestionBudget {
-  // In millionths of a US dollar.
+  // In millionths of a US dollar. A metered month of 0 is one that may spend
+  // nothing, or a grantee's with no budget of its own: the workspace's binds
+  // its questions, and isn't the grantee's to see.
   int64 monthly_usd_micros = 1;
   int64 spent_usd_micros = 2;
   int64 reserved_usd_micros = 3;
@@ -3259,12 +3325,15 @@ message FoundryQuestionBudget {
   int64 question_usd_micros = 4;
   int32 max_steps = 5;
   int32 max_wall_secs = 6;
-  // Per workspace: questions running at once, and asked in an hour.
+  // Per workspace: questions running at once, and asked in an hour (0 is no
+  // hourly limit, as on a self-hosted install).
   int32 concurrent_limit = 7;
   int32 hourly_limit = 8;
-  // The workspace's questions run on a model priced free (its owner's
-  // setting, else the deployment's default): they are charged nothing, so the
-  // money fields say nothing of what a question costs. Unset is metered.
+  // No monthly budget binds the questions: the deployment sets none, as a
+  // self-hosted install does unless its owner sets one, or they run on a
+  // model priced free (the workspace's setting, else the deployment's
+  // default), which charges nothing. The money fields then bound nothing.
+  // Unset is metered.
   bool unmetered = 9;
 }
 
@@ -3352,10 +3421,67 @@ message FoundryUsageDay {
   int64 spent_usd_micros = 3;
 }
 
+// FoundryAIAllowance is how much of the AI a workspace's plan includes is
+// used, as a share of it: an amount is never said. What running work still
+// holds isn't counted until it is spent.
+message FoundryAIAllowance {
+  // 0 to 1000, and 1000 only once it is used up.
+  int32 used_permille = 1;
+  // When it starts over; unset when nothing says it will, as in a trial.
+  google.protobuf.Timestamp resets_at = 2;
+  FoundryAIPeriod period = 3;
+  // New work on Helix's key is refused (FOUNDRY_AI_ALLOWANCE_USED).
+  bool used_up = 4;
+  // What used it, largest first, adding up to used_permille: a kind of work
+  // that spent anything, were it under a thousandth. None when nothing was
+  // spent.
+  repeated FoundryAIShare shares = 5;
+  // New work runs on a key of the workspace's own, which isn't counted or
+  // refused.
+  bool own_key = 6;
+}
+
+// FoundryAIPeriod is what an allowance lasts.
+enum FoundryAIPeriod {
+  // Never sent.
+  FOUNDRY_AI_PERIOD_UNSPECIFIED = 0;
+  // The workspace's trial, once for all of it.
+  FOUNDRY_AI_PERIOD_TRIAL = 1;
+  // The billing period of the plan it pays for.
+  FOUNDRY_AI_PERIOD_BILLING = 2;
+  // A calendar month, UTC.
+  FOUNDRY_AI_PERIOD_MONTH = 3;
+}
+
+// FoundryAIShare is the part of the allowance one kind of work used.
+message FoundryAIShare {
+  FoundryAIWork work = 1;
+  // Of the whole allowance, as FoundryAIAllowance.used_permille is.
+  int32 used_permille = 2;
+}
+
+// FoundryAIWork is a kind of AI work as a person knows it.
+enum FoundryAIWork {
+  FOUNDRY_AI_WORK_UNSPECIFIED = 0;
+  // Questions people, their own agents and Founder ask.
+  FOUNDRY_AI_WORK_QUESTIONS = 1;
+  // Founder's replies, chat titles and suggestions, and company research.
+  FOUNDRY_AI_WORK_FOUNDER = 2;
+  // The steps of Foundry agents, and the questions they ask.
+  FOUNDRY_AI_WORK_AGENTS = 3;
+  // Documents read into ontologies, and scanned PDFs.
+  FOUNDRY_AI_WORK_LOADS = 4;
+  // Ontology drafts, subgraph plans, and their titles and advice.
+  FOUNDRY_AI_WORK_DRAFTS = 5;
+  // Use case runs' assessments, and review suggestions.
+  FOUNDRY_AI_WORK_CHECKS = 6;
+}
+
 // FoundryLimits are the fixed limits this deployment holds every workspace
 // to, read from its configuration and the backend's own constants: what
 // refuses or stops work past them. The monthly caps are FoundryUsageEntry's
-// cap_usd_micros. Amounts are millionths of a US dollar; sizes are bytes.
+// cap_usd_micros. Amounts are millionths of a US dollar; sizes are bytes; 0
+// is no limit.
 message FoundryLimits {
   // Spending. One load's or extract's model spend
   // (foundry.graph.max_job_usd).
@@ -3398,7 +3524,7 @@ message FoundryLimits {
   int32 api_source_tokens = 15;
 
   // Ontologies. Tables, synced and table files, one generation reads
-  // (foundry.ontology.max_tables); 0 when there is no limit.
+  // (foundry.ontology.max_tables).
   int32 generation_tables = 16;
   // Generations a workspace starts in an hour (foundry.ontology.per_hour).
   int32 generations_per_hour = 17;
@@ -4960,6 +5086,10 @@ message FoundryAgentThread {
   FoundryThreadSettle settle_mark = 10;
   // When settle_mark was set; unset without one.
   google.protobuf.Timestamp settle_marked_at = 11;
+  // When Foundry deletes it: set only on a thread that read its person's
+  // Gmail, 30 days after it first did. Such a thread reads nothing but their
+  // mail from then on.
+  google.protobuf.Timestamp deletes_at = 12;
 }
 
 // FoundryThreadSettle is a settle mark a person sets on their thread.
@@ -5131,7 +5261,8 @@ message FoundryAgentTurn {
   // What the turn asked its person (helix_foundry_ask_person), which it
   // ended waiting on (its finished event's reason asked); unset when it asked
   // nothing. The person answers it (SendFoundryAgentMessage with answers)
-  // while it is the thread's newest turn and done.
+  // while it is the thread's newest turn and done. Set too when Google asked
+  // them (asked.gmail).
   FoundryAgentAsked asked = 16;
   // An answers turn's: the turn it answers, and the person's answers.
   FoundryAgentAnswers answers = 17;
@@ -5161,10 +5292,45 @@ enum FoundryAgentSurface {
 // FoundryAgentAsked is what a turn asked its person: 1 to 4 questions of the
 // Assistant's own (ids q1, q2, ...), or a generation's waiting round,
 // relayed as its agent wrote it, under its own question ids (generation
-// set). Each question is the agent's words, plain text.
+// set). Each question is the agent's words, plain text. Or Google asked them
+// itself, before it lets a message of theirs be read (gmail set, and no
+// questions).
 message FoundryAgentAsked {
   repeated AgentQuestion questions = 1;
   FoundryAgentAskedGeneration generation = 2;
+  FoundryAgentGmailApproval gmail = 3;
+}
+
+// FoundryAgentGmailApproval is what Google asks a person before it lets
+// Founder read some of their Gmail. Its asks are filled only by
+// GetFoundryAgentThread, for the thread's person, while they can be answered
+// (a day at most, until the thread goes on): a turn's event, and every other
+// route, has none. None from GetFoundryAgentThread: the questions are closed.
+message FoundryAgentGmailApproval {
+  repeated FoundryAgentGmailAsk asks = 1;
+}
+
+// FoundryAgentGmailAsk is one of Google's questions, about one call of the
+// turn. message and title are Google's words, holding what someone wrote in
+// an email: untrusted. SendFoundryAgentMessage answers all of a turn's at
+// once, each with id as question_id and one choice's value as its one option.
+message FoundryAgentGmailAsk {
+  // The call's id, its tool_use_id in the turn's events.
+  string id = 1;
+  // Google's name for what Founder calls: search_threads or get_thread.
+  string tool = 2;
+  // Markdown.
+  string message = 3;
+  string title = 4;
+  // Google's, in its order; the one that refuses is DENY_ONCE.
+  repeated FoundryAgentGmailChoice choices = 5;
+}
+
+// FoundryAgentGmailChoice is one answer Google takes: its value, and Google's
+// words for it.
+message FoundryAgentGmailChoice {
+  string value = 1;
+  string label = 2;
 }
 
 // FoundryAgentAskedGeneration is a generation whose questions a turn relayed,
@@ -5178,7 +5344,11 @@ message FoundryAgentAskedGeneration {
 
 // FoundryAgentAnswers are the person's answers to the questions turn_id
 // asked: one per question at most, as AgentQuestionAnswer says; a question
-// left out (only one that isn't blocking) is left to the Assistant.
+// left out (only one that isn't blocking) is left to the Assistant. Google's
+// (FoundryAgentGmailApproval) are all answered, on Foundry's site alone, and
+// what the person chose is kept only until the turn sends it: a turn read back
+// has no answers to them, so a client gives other choices a client token of
+// their own.
 message FoundryAgentAnswers {
   string turn_id = 1;
   repeated AgentQuestionAnswer answers = 2;
@@ -5644,11 +5814,12 @@ message FoundryAutomationRun {
   // queued, running, succeeded, failed, cancelled or skipped (never
   // started: error says why).
   string status = 3;
-  // Why it failed, was cancelled or skipped, or why its last attempt failed
-  // while it is queued to try again (unset while an attempt claimed from the
-  // queue runs, and while it then waits on a step). Only its automation's
-  // owner, and owners and admins, see it; another member, how far it went
-  // and what it cost.
+  // Why it failed, was cancelled or skipped, or, while it is queued, why its
+  // last attempt failed or why the step it is at can't run yet (the
+  // workspace's AI is used up, or its model is away), unset while an attempt
+  // claimed from the queue runs. Only its automation's owner, and owners and
+  // admins, see it; another member, how far it went and what it cost, and
+  // that it waits for the workspace's AI.
   string error = 4;
   // What fired it: {"kind": the trigger's kind or "manual", "at", and the
   // ids of the work it found (sync_id, load_id, generation_id,
@@ -5875,6 +6046,223 @@ enum FoundrySlackConversationType {
   FOUNDRY_SLACK_CONVERSATION_TYPE_GROUP_DM = 3;
   // Their direct messages (search:read.im).
   FOUNDRY_SLACK_CONVERSATION_TYPE_DIRECT_MESSAGE = 4;
+}
+
+// FoundryGmail is a person's own Gmail sign-in, which Founder reads their mail
+// with as them, live, in their own threads, keeping none of it.
+message FoundryGmail {
+  FoundryGmailAvailability availability = 1;
+  FoundryGmailState state = 2;
+  // The address Founder reads; empty when not connected. Answered to the
+  // person themselves alone.
+  string address = 3;
+  // When they last signed in; unset when not connected.
+  google.protobuf.Timestamp connected_at = 4;
+  // Google lets Foundry manage drafts and send email as them, which it does
+  // only when they press Send.
+  bool sends = 5;
+  // Founder drafts emails in this workspace, and its people may send them.
+  bool send_offered = 6;
+}
+
+// FoundryGmailEmail is what a person sends: plain addresses and plain text.
+message FoundryGmailEmail {
+  // At most 25 addresses in all.
+  repeated string to = 1;
+  repeated string cc = 2;
+  // At most 200 characters.
+  string subject = 3;
+  // At most 10,000 characters.
+  string body = 4;
+}
+
+// FoundryGmailDraft is an email Founder drafted for a person, whom alone it is
+// answered to. Every text of it is untrusted: Founder's, or from an email.
+message FoundryGmailDraft {
+  string id = 1;
+  // Founder's thread it was drafted in, and the turn that last drafted it,
+  // which shows its card.
+  string thread_id = 2;
+  string turn_id = 3;
+  FoundryGmailDraftStatus status = 4;
+  // Up by one at every change of the email, and at a refusal they must read
+  // before they send again (BELOW, GONE).
+  int32 revision = 5;
+  // Without a body once sent.
+  FoundryGmailEmail email = 6;
+  // It answers a message, whose thread gives its subject.
+  bool reply = 7;
+  // Text Gmail puts under the body, which goes too: the email it answers,
+  // say. Shown with the email, it can't be changed.
+  string below = 8;
+  // Founder's word on it.
+  string why = 9;
+  // The person's last version, while Founder has changed it since.
+  FoundryGmailEmail before = 10;
+  // Who is in the thread a reply answers, the person too. Only while OPEN or
+  // ASKING, as the lines.
+  repeated FoundryGmailPerson people = 11;
+  // What Foundry points out before the person sends it, first to last.
+  repeated FoundryGmailDraftLine lines = 12;
+  // What Google asks first; set exactly while ASKING.
+  FoundryGmailDraftQuestion question = 13;
+  // Why the last Send sent nothing.
+  FoundryGmailDraftRefusal refusal = 14;
+  // An earlier draft of it stayed, or may have, in their Gmail, where Foundry
+  // can't delete it.
+  bool copies = 15;
+  // The address it is sent from.
+  string address = 16;
+  // Whether Google lets Foundry send it now.
+  FoundryGmailSending sending = 17;
+  // Their Gmail's drafts and sent mail, and, once sent, the thread it is in
+  // when Google said; empty when there is none to link.
+  string drafts_url = 18;
+  string sent_url = 19;
+  string thread_url = 20;
+  // When what it says last changed; while SENDING, when that Send started.
+  google.protobuf.Timestamp updated_at = 21;
+}
+
+// FoundryGmailDraftStatus is where a draft stands.
+enum FoundryGmailDraftStatus {
+  FOUNDRY_GMAIL_DRAFT_STATUS_UNSPECIFIED = 0;
+  // It may be changed, sent or closed.
+  FOUNDRY_GMAIL_DRAFT_STATUS_OPEN = 1;
+  // A Send holds it.
+  FOUNDRY_GMAIL_DRAFT_STATUS_SENDING = 2;
+  // Google asks its person first. It may still be changed, sent or closed.
+  FOUNDRY_GMAIL_DRAFT_STATUS_ASKING = 3;
+  // Google took it: a bounce arrives in their inbox. Final.
+  FOUNDRY_GMAIL_DRAFT_STATUS_SENT = 4;
+  // They closed it, unsent. Final.
+  FOUNDRY_GMAIL_DRAFT_STATUS_DONE = 5;
+}
+
+// FoundryGmailSending is whether a person's email can be sent now.
+enum FoundryGmailSending {
+  FOUNDRY_GMAIL_SENDING_UNSPECIFIED = 0;
+  FOUNDRY_GMAIL_SENDING_READY = 1;
+  // Google hasn't let Foundry send as them: StartFoundryGmail with send.
+  FOUNDRY_GMAIL_SENDING_NEEDS_PERMISSION = 2;
+  // Google ended their sign-in: StartFoundryGmail with send.
+  FOUNDRY_GMAIL_SENDING_NEEDS_SIGN_IN = 3;
+  // Foundry doesn't send in this workspace now.
+  FOUNDRY_GMAIL_SENDING_OFF = 4;
+}
+
+// FoundryGmailDraftRefusal is why a Send sent nothing.
+enum FoundryGmailDraftRefusal {
+  FOUNDRY_GMAIL_DRAFT_REFUSAL_UNSPECIFIED = 0;
+  // They told Google not to allow it.
+  FOUNDRY_GMAIL_DRAFT_REFUSAL_DENIED = 1;
+  // Their Google administrator doesn't let Foundry send.
+  FOUNDRY_GMAIL_DRAFT_REFUSAL_BLOCKED = 2;
+  // Google takes no more email from them for now.
+  FOUNDRY_GMAIL_DRAFT_REFUSAL_LIMIT = 3;
+  // Google refused this email.
+  FOUNDRY_GMAIL_DRAFT_REFUSAL_REFUSED = 4;
+  // Google couldn't be reached.
+  FOUNDRY_GMAIL_DRAFT_REFUSAL_AWAY = 5;
+  // Gmail adds text under the body, now in below: read it, then send again.
+  FOUNDRY_GMAIL_DRAFT_REFUSAL_BELOW = 6;
+  // Gmail adds more text than is shown here: reply to this one in Gmail.
+  FOUNDRY_GMAIL_DRAFT_REFUSAL_LARGE = 7;
+  // The copy in their Gmail drafts was changed there; the next Send makes
+  // another.
+  FOUNDRY_GMAIL_DRAFT_REFUSAL_DIFFERS = 8;
+  // Gmail would send it from another of their addresses.
+  FOUNDRY_GMAIL_DRAFT_REFUSAL_SENDER = 9;
+  // The copy in their Gmail drafts is gone: sent, or deleted. The one refusal
+  // that doesn't say nothing was sent.
+  FOUNDRY_GMAIL_DRAFT_REFUSAL_GONE = 10;
+  // Google ended their sign-in.
+  FOUNDRY_GMAIL_DRAFT_REFUSAL_SIGNED_OUT = 11;
+  // Google still wants an approval: its question lapsed, or can't be shown.
+  FOUNDRY_GMAIL_DRAFT_REFUSAL_APPROVAL = 12;
+  // Foundry removed hidden characters: check it, then send again. Of the
+  // answer to that Send alone, never kept.
+  FOUNDRY_GMAIL_DRAFT_REFUSAL_CLEANED = 13;
+}
+
+// FoundryGmailPerson is someone in the thread a reply answers.
+message FoundryGmailPerson {
+  string address = 1;
+  // As the thread names them, which anyone may forge; empty for none.
+  string name = 2;
+}
+
+// FoundryGmailDraftLine is one thing about a draft its person should check, in
+// Foundry's words. The page shows one with an address while that is in To or
+// Cc, case aside, and one with a host while the body still links to it.
+message FoundryGmailDraftLine {
+  FoundryGmailDraftLineKind kind = 1;
+  string text = 2;
+  // Else it is a quiet note.
+  bool warning = 3;
+  // The address or the link's host it is about; empty for the email itself.
+  string address = 4;
+  string host = 5;
+}
+
+// FoundryGmailDraftLineKind is what a line points out.
+enum FoundryGmailDraftLineKind {
+  FOUNDRY_GMAIL_DRAFT_LINE_KIND_UNSPECIFIED = 0;
+  // Another address in the thread has the same name.
+  FOUNDRY_GMAIL_DRAFT_LINE_KIND_SAME_NAME = 1;
+  // It isn't in the thread.
+  FOUNDRY_GMAIL_DRAFT_LINE_KIND_OUTSIDER = 2;
+  // A new email's address that Founder found.
+  FOUNDRY_GMAIL_DRAFT_LINE_KIND_FOUND = 3;
+  // The person wrote in the thread before, never to it.
+  FOUNDRY_GMAIL_DRAFT_LINE_KIND_NEW_IN_THREAD = 4;
+  // The person never wrote in the thread.
+  FOUNDRY_GMAIL_DRAFT_LINE_KIND_FIRST_TIME = 5;
+  // Founder read other email, or the workspace, in this chat.
+  FOUNDRY_GMAIL_DRAFT_LINE_KIND_OTHER_READS = 6;
+  // A link Founder added.
+  FOUNDRY_GMAIL_DRAFT_LINE_KIND_LINK = 7;
+  // Whether another draft of this chat, or an earlier version of this one,
+  // was sent isn't known. With a refusal of GONE, which says so too.
+  FOUNDRY_GMAIL_DRAFT_LINE_KIND_MAYBE_SENT = 8;
+}
+
+// FoundryGmailDraftQuestion is what Google asks before it lets Foundry go on
+// with a Send. message and title are Google's words, holding what the email
+// says: untrusted.
+message FoundryGmailDraftQuestion {
+  string id = 1;
+  // Google's name for what it asks about: create_draft or send_message.
+  string tool = 2;
+  // Markdown.
+  string message = 3;
+  string title = 4;
+  // Google's, in its order; the one that refuses is DENY_ONCE.
+  repeated FoundryAgentGmailChoice choices = 5;
+}
+
+// FoundryGmailAvailability is whether a member may sign in now, and Founder
+// read as them.
+enum FoundryGmailAvailability {
+  FOUNDRY_GMAIL_AVAILABILITY_UNSPECIFIED = 0;
+  FOUNDRY_GMAIL_AVAILABILITY_OFFERED = 1;
+  // foundry.gmail doesn't list the workspace, Founder is off, or this is a
+  // standalone install.
+  FOUNDRY_GMAIL_AVAILABILITY_OFF = 2;
+  // The workspace runs Founder on its own AI provider, which mail is never
+  // sent to: whoever runs it could read what it is sent.
+  FOUNDRY_GMAIL_AVAILABILITY_OWN_AI_PROVIDER = 3;
+}
+
+// FoundryGmailState is where a person's sign-in stands.
+enum FoundryGmailState {
+  FOUNDRY_GMAIL_STATE_UNSPECIFIED = 0;
+  FOUNDRY_GMAIL_STATE_NOT_CONNECTED = 1;
+  FOUNDRY_GMAIL_STATE_CONNECTED = 2;
+  // Google ended the sign-in (revoked, or their password changed). Not signed
+  // in to again within 7 days, it is deleted with the threads that read mail
+  // through it.
+  FOUNDRY_GMAIL_STATE_NEEDS_SIGN_IN = 3;
 }
 
 // FoundrySlackAccessRequest is a Slack user who asked to use a standalone

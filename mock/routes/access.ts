@@ -67,6 +67,7 @@ import {
   membership,
   onReset,
   type Membership,
+  hostedLimit,
 } from "../state";
 import { connectorAudiences, workspaceConnectors } from "./data";
 import { gatewayItem } from "./gateway";
@@ -1604,6 +1605,14 @@ const RULES: Record<string, Rule> = {
   [`POST ${W}/slack/links:preview`]: "workspace",
   [`POST ${W}/slack/links`]: "workspace",
   [`DELETE ${W}/slack/links/{slackUserId}`]: "workspace",
+  // Its own Gmail, which its Founder reads as anyone's does.
+  [`GET ${W}/gmail`]: "workspace",
+  [`POST ${W}/gmail:start`]: "workspace",
+  [`POST ${W}/gmail:finish`]: "workspace",
+  [`DELETE ${W}/gmail`]: "workspace",
+  [`GET ${W}/agent/gmail-drafts/{id}`]: "workspace",
+  [`POST ${W}/agent/gmail-drafts/{id}:send`]: "workspace",
+  [`POST ${W}/agent/gmail-drafts/{id}:close`]: "workspace",
 };
 /**
  * The Foundry routes the WFE gates on reading the ontology's database: a
@@ -2024,7 +2033,7 @@ export function parseTarget(
 
 const MAX_GRANTS = 1000,
   MAX_LIMIT_ONTOLOGIES = 200,
-  MAX_TEAMS = 100,
+  MAX_TEAMS = hostedLimit(100),
   MAX_TEAM_MEMBERS = 1000,
   MAX_TEAM_NAME = 120;
 

@@ -37,7 +37,7 @@ func TestUsesNameEveryMethod(t *testing.T) {
 // needs Edit.
 func TestWritesNeedEdit(t *testing.T) {
 	writes := []string{"Create", "Update", "Delete", "Set", "Settle", "Put", "Move", "Revise", "Generate", "Sync", "Test", "Complete",
-		"Revoke", "Stop", "Resume", "Detect", "Send", "Start", "Finish", "Assess", "Execute", "Refresh", "Dismiss", "Ask", "Cancel",
+		"Revoke", "Stop", "Resume", "Detect", "Send", "Start", "Finish", "Assess", "Execute", "Refresh", "Dismiss", "Ask", "Cancel", "Close",
 		"Rate", "Pin", "Publish", "Unpublish", "Approve", "Pause", "Run", "Answer", "Edit", "Authorize", "Unlink", "Disconnect", "Add",
 		"BatchSettle", "Research", "Draft", "Propose", "Verify", "Advise", "Reload", "Retry"}
 	exempt := map[string]bool{
@@ -46,6 +46,9 @@ func TestWritesNeedEdit(t *testing.T) {
 		foundryv1.FoundryService_StartFoundrySlackUserSearch_FullMethodName:  true,
 		foundryv1.FoundryService_FinishFoundrySlackUserSearch_FullMethodName: true,
 		foundryv1.FoundryService_DeleteFoundrySlackUserSearch_FullMethodName: true,
+		foundryv1.FoundryService_StartFoundryGmail_FullMethodName:            true,
+		foundryv1.FoundryService_FinishFoundryGmail_FullMethodName:           true,
+		foundryv1.FoundryService_DeleteFoundryGmail_FullMethodName:           true,
 		foundryv1.FoundryService_StartFoundryWorkflowRun_FullMethodName:      true,
 		foundryv1.FoundryService_FinishFoundryWorkflowRun_FullMethodName:     true,
 		foundryv1.FoundryService_DrawFoundryReviewSpotChecks_FullMethodName:  true,

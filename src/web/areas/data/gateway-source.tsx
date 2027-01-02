@@ -6,7 +6,6 @@ import { trackEvent } from "../../analytics";
 import { Button, CopyButton } from "../../kit";
 import { useWorkspace } from "../../ui";
 import { Callout } from "../ontology/parts";
-import { ProGate, isProRequired } from "../workspace/pro-gate";
 import { External } from "./connection-guides";
 import { createConnector, updateConnector } from "./data-api";
 import { EventSourceTokens } from "./event-source-tokens";
@@ -76,7 +75,7 @@ export function GatewaySourceForm({
     return (
       <div className="connect-data dc-event-made">
         <p role="status">
-          <strong>{made.name}</strong> is ready. Make a send token, then give it
+          <strong>{made.name}</strong> is ready. Make an API key, then give it
           to your Helix Gateway: its documents sync about a minute after they
           arrive.
         </p>
@@ -137,14 +136,11 @@ export function GatewaySourceForm({
           {connector ? "Save changes" : "Create connection"}
         </Button>
       </form>
-      {error &&
-        (isProRequired(error) ? (
-          <ProGate feature="SharePoint Server connections" />
-        ) : (
-          <p role="alert" className="error-box">
-            {errorText(error)}
-          </p>
-        ))}
+      {error && (
+        <p role="alert" className="error-box">
+          {errorText(error)}
+        </p>
+      )}
     </div>
   );
 }
@@ -221,11 +217,10 @@ export function GatewaySetup({ source }: { source: Connector }) {
             <code>microsoftgraph.chinacloudapi.cn</code> for 21Vianet.
           </li>
           <li>
-            Create a send token below. Add the <code>foundry</code> key below
-            (the ingest URL and this connection’s ID) to the{" "}
-            <code>config.json</code> and the token to the{" "}
-            <code>secrets.env</code> that <code>init</code> wrote, then restart
-            the gateway.
+            Create an API key below. Add the <code>foundry</code> key below (the
+            ingest URL and this connection’s ID) to the <code>config.json</code>{" "}
+            and the API key to the <code>secrets.env</code> that{" "}
+            <code>init</code> wrote, then restart the gateway.
           </li>
           <li>
             In the gateway’s dashboard, open Connections › Sync to Helix Foundry

@@ -113,7 +113,7 @@ export const papiRoutes = [
   { area: "workspace", method: "POST", path: "/v1/foundry/plan:cancel" },
   { area: "workspace", method: "POST", path: "/v1/foundry/plan:resume" },
   { area: "workspace", method: "POST", path: "/v1/billing/portal" },
-  // This month's AI spend by task, with each task's cap (the account menu).
+  // How much of its plan's AI the workspace has used, and the fixed limits.
   {
     area: "workspace",
     method: "GET",
@@ -1126,6 +1126,46 @@ export const papiRoutes = [
     area: "slack",
     method: "DELETE",
     path: "/v1/workspaces/{workspaceId}/foundry/slack/user-search",
+  },
+  // Each person's own Gmail for Founder (Connectors › Gmail,
+  // /gmail/connected): read, started, finished once Google returns to the
+  // site, and removed, every member for themselves.
+  {
+    area: "data",
+    method: "GET",
+    path: "/v1/workspaces/{workspaceId}/foundry/gmail",
+  },
+  {
+    area: "data",
+    method: "POST",
+    path: "/v1/workspaces/{workspaceId}/foundry/gmail:start",
+  },
+  {
+    area: "data",
+    method: "POST",
+    path: "/v1/workspaces/{workspaceId}/foundry/gmail:finish",
+  },
+  {
+    area: "data",
+    method: "DELETE",
+    path: "/v1/workspaces/{workspaceId}/foundry/gmail",
+  },
+  // An email Founder drafted for the caller: read, sent by their own press
+  // of Send (or their answer to Google's question about it), or finished with.
+  {
+    area: "agent",
+    method: "GET",
+    path: "/v1/workspaces/{workspaceId}/foundry/agent/gmail-drafts/{id}",
+  },
+  {
+    area: "agent",
+    method: "POST",
+    path: "/v1/workspaces/{workspaceId}/foundry/agent/gmail-drafts/{id}:send",
+  },
+  {
+    area: "agent",
+    method: "POST",
+    path: "/v1/workspaces/{workspaceId}/foundry/agent/gmail-drafts/{id}:close",
   },
   // A local install's Slack, through Helix's relay: its owner links it to
   // Helix (start, then complete with what Helix handed back), turns

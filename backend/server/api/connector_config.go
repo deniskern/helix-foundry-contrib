@@ -142,7 +142,8 @@ func sourceFromProto(catalog *connector.Catalog, cfg *foundryv1.ConnectorConfig)
 			SampleSize: int(m.GetSampleSize()), CA: m.GetCa()}
 	case *foundryv1.ConnectorConfig_S3:
 		c := k.S3
-		s3 := connector.S3Settings{Bucket: c.GetBucket(), Prefix: c.GetPrefix(), Region: c.GetRegion(), Tables: c.GetTables()}
+		s3 := connector.S3Settings{Bucket: c.GetBucket(), Prefix: c.GetPrefix(), Region: c.GetRegion(), Tables: c.GetTables(),
+			WholeRecords: c.WholeRecords == nil || c.GetWholeRecords()}
 		switch auth := c.GetAuth().(type) {
 		case *foundryv1.S3ConnectorConfig_Role:
 			s3.Role, secretless = &connector.S3Role{ARN: auth.Role.GetRoleArn()}, true
@@ -155,7 +156,7 @@ func sourceFromProto(catalog *connector.Catalog, cfg *foundryv1.ConnectorConfig)
 		// Each field only when the request carries it: an update that leaves one out keeps it.
 		e := k.Events
 		// events-only: an API source's config; a Clay source's is the case below.
-		name, settings, secretless = foundrymodel.ConnectorKindEvents, connector.EventsSettings{Description: e.Description, TextField: e.TextField}, true
+		name, settings, secretless = foundrymodel.ConnectorKindEvents, connector.EventsSettings{Description: e.Description, TextField: e.TextField, IDField: e.IdField}, true
 	case *foundryv1.ConnectorConfig_Clay:
 		// As an API source's, with the Clay column its rows' ids come from.
 		c := k.Clay
@@ -498,7 +499,7 @@ func configToProto(kind string, settings json.RawMessage) (*foundryv1.ConnectorC
 		if err := json.Unmarshal(settings, &s); err != nil {
 			return nil, err
 		}
-		c := &foundryv1.S3ConnectorConfig{Bucket: s.Bucket, Prefix: s.Prefix, Region: s.Region, Tables: s.Tables}
+		c := &foundryv1.S3ConnectorConfig{Bucket: s.Bucket, Prefix: s.Prefix, Region: s.Region, Tables: s.Tables, WholeRecords: &s.WholeRecords}
 		switch {
 		case s.Role != nil:
 			c.Auth = &foundryv1.S3ConnectorConfig_Role{Role: &foundryv1.S3RoleAuth{RoleArn: s.Role.ARN}}

@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"math"
 	"slices"
 	"time"
 )
@@ -17,16 +18,37 @@ type Billing struct {
 	Plans []PlanConfig `koanf:"plans"`
 	// ReturnURL is the Foundry page Stripe Checkout sends the customer back to.
 	ReturnURL string `koanf:"return_url"`
+	// AllowanceFrom is the moment workspaces' AI allowances start to decide
+	// what runs on Helix's model key; what was spent before it counts toward
+	// none. With it set, the trial and every plan need their amount. Until
+	// then, and unset, what work costs is only recorded and the monthly
+	// budgets under foundry decide; from then those bind nothing
+	// (Config.FoundryAt). An install never sets it.
+	AllowanceFrom time.Time `koanf:"allowance_from"`
+	// TrialAIAllowanceUSD is what a workspace's AI work may come to over its
+	// whole trial, whichever plan it tries.
+	TrialAIAllowanceUSD float64 `koanf:"trial_ai_allowance_usd"`
 }
 
-// PlanConfig is one plan: the connector kinds it allows and how often
-// its connectors sync and its graphs refresh.
+// PlanConfig is one plan: how often its connectors sync and its graphs
+// refresh, and how much AI it includes. Every plan has the same sources, the
+// deployment's (ConnectorsConfig.Kinds).
 type PlanConfig struct {
 	Code         string          `koanf:"code"`
 	DisplayName  string          `koanf:"display_name"`
 	AutumnPlanID string          `koanf:"autumn_plan_id"`
-	Kinds        []string        `koanf:"kinds"`
 	Sync         SyncRulesConfig `koanf:"sync"`
+	// AIAllowanceUSD is what a workspace's AI work may come to in one billing
+	// period, or in a month on the plan nobody buys.
+	AIAllowanceUSD float64 `koanf:"ai_allowance_usd"`
+}
+
+// AIAllowanceMicros is AIAllowanceUSD in millionths of a US dollar.
+func (p PlanConfig) AIAllowanceMicros() int64 { return int64(math.Round(p.AIAllowanceUSD * 1e6)) }
+
+// TrialAIAllowanceMicros is TrialAIAllowanceUSD in millionths of a US dollar.
+func (c Billing) TrialAIAllowanceMicros() int64 {
+	return int64(math.Round(c.TrialAIAllowanceUSD * 1e6))
 }
 
 // SyncRulesConfig is how often a plan's connectors sync and how.
@@ -48,17 +70,13 @@ var CaptureMethods = []string{"full", "cursor", "events", "log"}
 
 // DefaultPlans is Free, Pro and Max, none of them sold.
 func DefaultPlans() []PlanConfig {
-	// Free has the SaaS kinds and the pushed kinds, event sources (API
-	// sources and Clay sources) and SharePoint Server, whose rows Helix holds.
-	free := []string{"stripe", "workos", "posthog", "github", "linear", "calcom", "granola", "slack", "notion", "google", "databuddy", "attio", "events", "clay", "salesforce", "atlassian", "microsoft365", "powerbi", "hubspot", "shopify", "klaviyo", "meta_ads", "google_ads", "microsoft_ads", "amazon_seller", "paypal", "mollie", "triple_whale", "sevdesk", "dealhub", "apollo", "ebay", "sharepoint_server"}
-	every := append(slices.Clone(free), "postgres", "mysql", "s3", "sqlserver", "snowflake", "bigquery", "clickhouse", "mongodb", "oracle", "redshift", "databricks", "sap_hana", "convex", "rest")
 	return []PlanConfig{
-		{Code: "free", DisplayName: "Free", Kinds: free, Sync: SyncRulesConfig{
+		{Code: "free", DisplayName: "Free", Sync: SyncRulesConfig{
 			Every: 24 * time.Hour, Shortest: 24 * time.Hour, Capture: []string{"full"}, RefreshEvery: 24 * time.Hour}},
-		{Code: "pro", DisplayName: "Pro", Kinds: every, Sync: SyncRulesConfig{
+		{Code: "pro", DisplayName: "Pro", Sync: SyncRulesConfig{
 			Every: time.Hour, Shortest: time.Hour, Capture: []string{"full", "cursor", "events"},
 			ReconcileEvery: 24 * time.Hour, RefreshEvery: time.Hour}},
-		{Code: "max", DisplayName: "Max", Kinds: every, Sync: SyncRulesConfig{
+		{Code: "max", DisplayName: "Max", Sync: SyncRulesConfig{
 			Every: 15 * time.Minute, Shortest: 15 * time.Minute, Capture: []string{"full", "cursor", "events", "log"},
 			ReconcileEvery: 24 * time.Hour, RefreshEvery: 15 * time.Minute}},
 	}
@@ -67,6 +85,12 @@ func DefaultPlans() []PlanConfig {
 // Enabled reports whether any Foundry plan is sold.
 func (c Billing) Enabled() bool {
 	return slices.ContainsFunc(c.Plans, func(p PlanConfig) bool { return p.AutumnPlanID != "" })
+}
+
+// AllowanceDecides reports whether, at now, workspaces' AI allowances decide
+// what runs on Helix's model key: plans are sold, and AllowanceFrom has come.
+func (c Billing) AllowanceDecides(now time.Time) bool {
+	return !c.AllowanceFrom.IsZero() && !now.Before(c.AllowanceFrom) && c.Enabled()
 }
 
 func (c Billing) validate() error {
@@ -92,10 +116,30 @@ func (c Billing) validate() error {
 			return err
 		}
 	}
+	// A plan left without its amount would stop everyone on it that day.
+	if !c.AllowanceFrom.IsZero() {
+		if err := validateAllowance("billing.autumn.foundry.trial_ai_allowance_usd", c.TrialAIAllowanceUSD); err != nil {
+			return err
+		}
+		for i, p := range c.Plans {
+			if err := validateAllowance(fmt.Sprintf("billing.autumn.foundry.plans[%d].ai_allowance_usd", i), p.AIAllowanceUSD); err != nil {
+				return err
+			}
+		}
+	}
 	if !c.Enabled() {
 		return nil
 	}
 	return validatePageURL("billing.autumn.foundry.return_url", c.ReturnURL)
+}
+
+// validateAllowance wants at least a millionth of a dollar, and an amount that
+// millionths can count.
+func validateAllowance(field string, usd float64) error {
+	if usd >= 1e-6 && usd <= 1e9 {
+		return nil
+	}
+	return fmt.Errorf("%s must be an amount above zero once billing.autumn.foundry.allowance_from is set", field)
 }
 
 func (r SyncRulesConfig) validate(field string) error {

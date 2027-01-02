@@ -196,20 +196,26 @@ func TestConvexSyncs(t *testing.T) {
 	}
 }
 
-// Convex is a Pro kind: a Free workspace's sync is refused.
-func TestConvexNeedsPro(t *testing.T) {
-	f := convexFixture(t, "free", newConvexDeployment())
-	if _, err := f.syncer.Run(t.Context(), f.sync); err == nil {
-		t.Fatal("a Free workspace synced Convex")
+// A Free workspace syncs a database as any other source, reading it in full
+// each time: its plan has every source, and no way to follow changes.
+func TestConvexOnFree(t *testing.T) {
+	d := newConvexDeployment()
+	f := convexFixture(t, "free", d)
+	for _, id := range []string{"sync-1", "sync-2"} {
+		if res := f.run(t, id); res.Mode != model.ConnectorSyncFull || res.Plan.Code != "free" {
+			t.Fatalf("%s: mode = %s on %s", id, res.Mode, res.Plan.Code)
+		}
+	}
+	if rows := f.snapshotRows(t, "users"); len(rows) != 2 {
+		t.Fatalf("users = %v", rows)
 	}
 }
 
 // A table past the syncer's limit in a Convex read fails alone: Start's
 // read, which holds no more than the limit, lets it go once messages and it
 // together pass it, and its read alone stops at the limit, while messages
-// is written from Start's read. A followed table with no snapshot yet can't
-// fail alone, so on the first sync it fails the sync for good, as for any
-// kind.
+// is written from Start's read. So does one with no snapshot yet, on the
+// first sync.
 func TestConvexTableOverLimit(t *testing.T) {
 	d := newConvexDeployment()
 	f := convexFixture(t, "pro", d)
@@ -240,7 +246,10 @@ func TestConvexTableOverLimit(t *testing.T) {
 
 	first := convexFixture(t, "pro", newConvexDeployment())
 	first.syncer.MaxRows = 1
-	if fl := failure(t, func() error { _, err := first.syncer.Run(t.Context(), first.sync); return err }()); !fl.Permanent {
+	if fl := failure(t, func() error { _, err := first.syncer.Run(t.Context(), first.sync); return err }()); !fl.TablesFailed {
 		t.Fatalf("first sync failure = %+v", fl)
+	}
+	if first.store.tables["users"] != nil || len(first.snapshotRows(t, "messages")) != 1 {
+		t.Fatalf("first sync tables = %v", first.store.tables)
 	}
 }

@@ -589,9 +589,9 @@ const guides: Record<CredentialKind, (form: ConnectionForm) => ReactNode> = {
         and placement, and every action by type), archived and deleted ads
         included, as Ads Manager shows them under each ad set’s attribution
         setting. Every sync reads the last 30 days again, since Meta revises
-        them for 28 days. Meta serves only the last 37 months; Foundry keeps the
-        days it has read after that. Remove the system user, or its token, to
-        revoke Foundry’s access.
+        them for 28 days. Meta serves only the last 37 months, 13 by hour of
+        day; Foundry keeps the days it has read after that. Remove the system
+        user, or its token, to revoke Foundry’s access.
       </li>
       <li>
         For catalog ads (Advantage+ catalog ads), tick{" "}
@@ -1712,11 +1712,10 @@ db.createUser({
         refresh token.
       </li>
       <li>
-        Plan to enter a new refresh token about every 90 days: Microsoft ends
-        one 90 days after it was issued, however often it is used, and Foundry
-        can’t renew it. Obtain it the same way and enter it in Edit connection
-        with the client secret and developer token. Once it runs out, syncs stop
-        until you do, and what was read stays.
+        Foundry renews the refresh token at every sync. Microsoft ends it if it
+        is revoked, or if no sync runs for about 90 days; syncs then stop, and
+        what was read stays, until you obtain a new one the same way and enter
+        it in Edit connection with the client secret and developer token.
       </li>
       <li>
         Copy the{" "}
@@ -1955,9 +1954,10 @@ db.createUser({
         the marketplaces you sell in, which every read starts from) and, for a
         brand owner, <strong>Brand Analytics</strong> (daily sales and traffic).
         For the optional seller feedback and seller performance tables, add{" "}
-        <strong>Selling Partner Insights</strong>. Tables whose role the app
-        lacks aren’t read. Foundry needs no restricted role: it never reads a
-        buyer’s name, address, city or postal code.
+        <strong>Selling Partner Insights</strong>, and for the optional VAT
+        transactions <strong>Tax Invoicing</strong>, the one restricted role:
+        Amazon asks why you need it. Tables whose role the app lacks aren’t
+        read. Foundry never stores a buyer’s name, address, city or postal code.
       </li>
       <li>
         Under <strong>LWA credentials</strong>, choose <strong>View</strong> and
@@ -2602,9 +2602,11 @@ GRANT SELECT ON analytics.* TO foundry_reader;`}</Code>
         again whenever its files change.
       </p>
       <p>
-        A connection reads up to 10,000 files, 200 tables and 20 GiB, and a
-        table up to 2 GiB as stored, 2 GiB uncompressed and 2,000,000 rows. A
-        table with a file in Glacier, Deep Archive or an Intelligent-Tiering
+        A connection reads up to 10,000 files, 200 tables and{" "}
+        {SELF_HOSTED
+          ? "100 GiB, and a table up to 4 GiB as stored, 4 GiB uncompressed and 100,000,000 rows, unless your install’s settings say otherwise."
+          : "20 GiB, and a table up to 2 GiB as stored, 2 GiB uncompressed and 2,000,000 rows."}{" "}
+        A table with a file in Glacier, Deep Archive or an Intelligent-Tiering
         archive tier isn’t read until that file is restored or removed.
       </p>
       {!SELF_HOSTED && (
@@ -3376,8 +3378,15 @@ const providerGuides: Record<
         <External href="https://supabase.com/dashboard/project/_/sql/new">
           SQL Editor
         </External>
-        , make a read-only role:
-        <Code>{readOnlyUser(form)}</Code>
+        , make a read-only role. Supabase turns on row-level security, whose
+        policies hide rows from a role without a word, so the last line lets
+        this one read past them (
+        <External href="https://supabase.com/docs/guides/database/postgres/row-level-security#bypassing-row-level-security">
+          Supabase’s guide
+        </External>
+        ); Helix doesn’t sync a table whose rows may be hidden from it:
+        <Code>{`${readOnlyUser(form)}
+ALTER ROLE foundry_readonly WITH BYPASSRLS;`}</Code>
       </li>
       {form.cdc ? (
         <>

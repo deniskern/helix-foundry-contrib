@@ -324,6 +324,13 @@ var rules = map[string]Rule{
 	foundryv1.FoundryService_StartFoundrySlackUserSearch_FullMethodName:      Workspace,
 	foundryv1.FoundryService_FinishFoundrySlackUserSearch_FullMethodName:     Workspace,
 	foundryv1.FoundryService_DeleteFoundrySlackUserSearch_FullMethodName:     Workspace,
+	foundryv1.FoundryService_GetFoundryGmail_FullMethodName:                  Workspace,
+	foundryv1.FoundryService_StartFoundryGmail_FullMethodName:                Workspace,
+	foundryv1.FoundryService_FinishFoundryGmail_FullMethodName:               Workspace,
+	foundryv1.FoundryService_DeleteFoundryGmail_FullMethodName:               Workspace,
+	foundryv1.FoundryService_GetFoundryGmailDraft_FullMethodName:             Workspace,
+	foundryv1.FoundryService_SendFoundryGmailDraft_FullMethodName:            Workspace,
+	foundryv1.FoundryService_CloseFoundryGmailDraft_FullMethodName:           Workspace,
 	foundryv1.FoundryEventsService_ReceiveSlackRequest_FullMethodName:        Deny,
 	foundryv1.FoundryEventsService_RecordFoundrySlackFeedGaps_FullMethodName: Deny,
 	// The relay is the owner's and Helix's owners' and admins'; its calls

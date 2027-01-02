@@ -65,7 +65,7 @@ func TestUnknownMethodsDeny(t *testing.T) {
 // Founder's cards stay refused.
 func TestGranteesNeverWrite(t *testing.T) {
 	writes := []string{"Create", "Update", "Delete", "Set", "Settle", "Put", "Move", "Revise", "Generate", "Sync", "Test", "Complete",
-		"Revoke", "Stop", "Resume", "Detect", "Send", "Validate", "Start", "Finish", "Assess", "Execute", "Refresh", "Dismiss"}
+		"Revoke", "Stop", "Resume", "Detect", "Send", "Validate", "Start", "Finish", "Assess", "Execute", "Refresh", "Dismiss", "Close"}
 	runs := []string{foundryv1.FoundryService_StartFoundryWorkflowRun_FullMethodName, foundryv1.FoundryService_FinishFoundryWorkflowRun_FullMethodName}
 	threads := []string{foundryv1.FoundryService_SendFoundryAgentMessage_FullMethodName, foundryv1.FoundryService_DeleteFoundryAgentThread_FullMethodName,
 		// How it keeps its own threads: pins, groups, marks, its setting.
@@ -75,7 +75,12 @@ func TestGranteesNeverWrite(t *testing.T) {
 		// Its own Slack account, and its sign-in for Founder's search.
 		foundryv1.FoundryService_CreateFoundrySlackLink_FullMethodName, foundryv1.FoundryService_DeleteFoundrySlackLink_FullMethodName,
 		foundryv1.FoundryService_StartFoundrySlackUserSearch_FullMethodName, foundryv1.FoundryService_FinishFoundrySlackUserSearch_FullMethodName,
-		foundryv1.FoundryService_DeleteFoundrySlackUserSearch_FullMethodName}
+		foundryv1.FoundryService_DeleteFoundrySlackUserSearch_FullMethodName,
+		// Its own Gmail sign-in.
+		foundryv1.FoundryService_StartFoundryGmail_FullMethodName, foundryv1.FoundryService_FinishFoundryGmail_FullMethodName,
+		foundryv1.FoundryService_DeleteFoundryGmail_FullMethodName,
+		// An email Founder drafted for it.
+		foundryv1.FoundryService_SendFoundryGmailDraft_FullMethodName, foundryv1.FoundryService_CloseFoundryGmailDraft_FullMethodName}
 	sends := []string{foundryv1.FoundryEventsService_SendFoundryEvents_FullMethodName}
 	syncs := []string{foundryv1.FoundryService_SyncConnector_FullMethodName, foundryv1.FoundryService_CancelConnectorSync_FullMethodName}
 	for _, m := range methods() {

@@ -1,6 +1,7 @@
 package foundryontologyworker
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -33,6 +34,7 @@ import (
 	"github.com/helixdb/helix-foundry/backend/store"
 	"github.com/helixdb/helix-foundry/backend/store/model"
 	"github.com/helixdb/helix-foundry/backend/workspace/ai"
+	"github.com/helixdb/helix-foundry/backend/workspace/allowance"
 )
 
 const Name = "foundry-ontology-worker"
@@ -58,6 +60,10 @@ const (
 	retryBackoff = time.Minute
 	// stoppedMessage is the error of an attempt the worker stopped itself.
 	stoppedMessage = "Helix restarted during the attempt; Helix will retry"
+	// draftHoldMicros is what a draft's attempt, or a proposal's, counts for
+	// until it has spent more: a part of its cap, or one draft would hold a
+	// small plan's whole allowance.
+	draftHoldMicros = 2_000_000
 )
 
 type Deps struct {
@@ -85,7 +91,7 @@ type Deps struct {
 }
 
 type generationQueue interface {
-	ClaimOntologyGeneration(ctx context.Context, workerID string, lease time.Duration, lane model.OntologyGenerationLane) (*model.OntologyGeneration, error)
+	ClaimOntologyGeneration(ctx context.Context, workerID string, lease time.Duration, lane model.OntologyGenerationLane, maxRunning int) (*model.OntologyGeneration, error)
 	RenewOntologyGenerationLease(ctx context.Context, id, workerID string, lease time.Duration) error
 	SetOntologyGenerationProgress(ctx context.Context, id, workerID string, progress model.OntologyGenerationProgress) error
 	FinishOntologyGeneration(ctx context.Context, id, workerID string, outcome model.OntologyGenerationOutcome) error
@@ -106,6 +112,10 @@ type generator interface {
 // again, its attempt given back.
 const busyRetry = 10 * time.Second
 
+// allowanceRetry is how often a draft that waits for its workspace's AI is
+// tried again.
+const allowanceRetry = 10 * time.Minute
+
 // lane is one of the worker's queues (model.OntologyGenerationLane), with a
 // slot for each attempt it runs at once.
 type lane struct {
@@ -116,9 +126,10 @@ type lane struct {
 // lanes are the worker's queues: foundry.ontology.concurrency drafts at
 // once and, with revision_lane, a revision (an edit's preview or save)
 // beside them, so an edit never waits behind drafts; without it, one lane
-// of concurrency slots takes whichever generation of either kind has been
-// due longest, so the worker runs no more than concurrency attempts in all
-// and neither kind waits behind the other.
+// of concurrency slots takes generations of either kind as they became due,
+// so the worker runs no more than concurrency attempts in all and neither
+// kind waits behind the other. In each, workspaces take turns, none running
+// more than foundry.ontology.max_running_per_workspace (the claim).
 func lanes(cfg config.OntologyConfig) []lane {
 	slots := make(chan struct{}, max(cfg.Concurrency, 1))
 	if !cfg.RevisionLane {
@@ -133,9 +144,12 @@ func lanes(cfg config.OntologyConfig) []lane {
 type Task struct {
 	deps Deps
 	cfg  config.OntologyConfig
-	// graph is foundry.graph, whose month's budget a first draft's load
-	// must have room in (MonthBudget).
-	graph     config.GraphConfig
+	// graphBudget is the month's budget a first draft's load must have room
+	// in (config.Config.FoundryAt, GraphConfig.MonthBudget).
+	graphBudget func(now time.Time) model.FoundryGraphBudget
+	// allowance is where a workspace stands with the AI its plan includes,
+	// nil where nothing limits it (allowance.Meter.NewWork).
+	allowance func(ctx context.Context, workspaceID string) (*allowance.Status, error)
 	queue     generationQueue
 	generator generator
 	// planner runs planning generations (Input.Propose).
@@ -146,6 +160,9 @@ type Task struct {
 	plans    planStore
 	planDeps draftplan.Deps
 	driver   draftplan.DriverCheck
+	// heldPlansAt is when the sweep next looks at the plans that hold for
+	// their workspace's AI (resumePlans).
+	heldPlansAt time.Time
 	// closeGenerator releases the agent client and the read-only proxy.
 	closeGenerator func() error
 	workerID       string
@@ -169,10 +186,15 @@ func New(d Deps) (*Task, error) {
 	cfg := d.Cfg.Foundry.Ontology
 	objects := objectstore.Or(d.Objects, d.AWS)
 	snapshots := snapshot.NewS3(objects.API, d.Cfg.Foundry.Sync.DataBucket)
-	t := &Task{deps: d, cfg: cfg, graph: d.Cfg.Foundry.Graph, queue: d.DB, workerID: id.NewWorkerID(), now: time.Now, finishPause: finishPause, lanes: lanes(cfg)}
+	t := &Task{deps: d, cfg: cfg, queue: d.DB, workerID: id.NewWorkerID(), now: time.Now, finishPause: finishPause, lanes: lanes(cfg)}
 	resolver, err := ai.NewResolver(d.Cfg, d.DB, d.Plans)
 	if err != nil {
 		return nil, fmt.Errorf("foundry-ontology-worker: %w", err)
+	}
+	meter := allowance.NewMeter(d.Cfg.Billing, d.DB, resolver.Plans)
+	t.graphBudget = func(now time.Time) model.FoundryGraphBudget { return d.Cfg.FoundryAt(now).Graph.MonthBudget(now) }
+	t.allowance = func(ctx context.Context, workspaceID string) (*allowance.Status, error) {
+		return meter.NewWork(ctx, resolver, workspaceID)
 	}
 	agent, err := engine.Dial(cfg.Agent.Addr)
 	if err != nil {
@@ -182,10 +204,10 @@ func New(d Deps) (*Task, error) {
 	generator := &engine.Generator{
 		DB: d.DB, Snapshots: snapshots, Documents: document.On(objects, d.Cfg.Foundry.Sync.DataBucket), Agent: agent, AI: resolver,
 		WorkDir: cfg.Agent.WorkDir, MaxWorkBytes: cfg.Agent.MaxWorkBytes, CacheKeepBytes: cfg.Agent.CacheKeepBytes, Now: time.Now, ReportEvery: engine.ProgressEvery,
-		Enrichment: d.Cfg.Foundry.Enrichment.Enabled, Limits: engine.Limits{MaxUSD: limits.MaxUSD, MaxSteps: uint32(limits.MaxSteps), MaxWallSecs: uint64(limits.MaxWallSecs)},
+		Pay: payer(meter), Enrichment: d.Cfg.Foundry.Enrichment.Enabled, Limits: engine.Limits{MaxUSD: limits.MaxUSD, MaxSteps: uint32(limits.MaxSteps), MaxWallSecs: uint64(limits.MaxWallSecs)},
 	}
 	t.generator, t.planner = generator, generator
-	t.plans, t.planDeps, t.driver = d.DB, draftplan.Deps{Store: d.DB, AI: resolver, MaxTables: cfg.MaxTables}, draftplan.Managers(d.People)
+	t.plans, t.planDeps, t.driver = d.DB, draftplan.Deps{Store: d.DB, AI: resolver, MaxTables: cfg.MaxTables, MaxDocumentSets: cfg.MaxDocumentSets}, draftplan.Managers(d.People)
 	// A revision's evaluation reads the load through the pod's read-only
 	// proxy. One read waits up to the agent's Helix timeout; the margin
 	// covers the gateway's own. A read the gateway turned away is sent
@@ -205,6 +227,50 @@ func New(d Deps) (*Task, error) {
 	t.closeGenerator = func() error { return errors.Join(proxy.Close(), agent.Close()) }
 	return t, nil
 }
+
+// payer opens each attempt of a draft or a proposal at meter
+// (engine.Generator.Pay). One refused for running work is tried again in
+// busyRetry, its attempt given back. Past the allowance, one that hasn't had
+// a turn fails for good; one that goes on from a turn already paid for, which
+// would be lost, and a plan's step, whose run goes on by itself, are tried
+// again in allowanceRetry until there is more.
+func payer(meter *allowance.Meter) func(context.Context, *model.OntologyGeneration, model.AIPayer) (engine.Spend, error) {
+	return func(ctx context.Context, gen *model.OntologyGeneration, payer model.AIPayer) (engine.Spend, error) {
+		opened, err := meter.Open(ctx, allowance.Run{WorkspaceID: gen.WorkspaceID, SubjectID: gen.ID, Work: model.AIWorkDraft,
+			Payer: payer, HoldMicros: draftHoldMicros})
+		if err != nil {
+			return nil, &drafting.Failure{Message: "could not read the workspace's AI allowance; Helix will retry", Err: err}
+		}
+		switch opened := opened.(type) {
+		case allowance.UsedUp:
+			if len(gen.TurnState) > 0 || gen.Input.Plan != nil {
+				return nil, &drafting.Failure{Message: opened.Words(allowance.ReaderMember), Uncounted: true, After: allowanceRetry}
+			}
+			return nil, &drafting.Failure{Message: opened.Words(allowance.ReaderMember), Permanent: true}
+		case allowance.Admitted:
+			return draftSpend{Spend: opened.Spend, usedUp: func(ctx context.Context) bool {
+				if payer != model.AIPayerHelix {
+					return false
+				}
+				stands, err := meter.Status(ctx, gen.WorkspaceID)
+				if err != nil {
+					log.From(ctx).Warn("read whether the workspace's AI is used up failed; the draft goes on", "generation", gen.ID, "err", err)
+				}
+				return err == nil && stands != nil && stands.UsedUp != nil
+			}}, nil
+		default:
+			return nil, &drafting.Failure{Message: allowance.HeldWords, Uncounted: true}
+		}
+	}
+}
+
+// draftSpend is a draft's attempt at the meter (engine.Spend).
+type draftSpend struct {
+	*allowance.Spend
+	usedUp func(ctx context.Context) bool
+}
+
+func (s draftSpend) UsedUp(ctx context.Context) bool { return s.usedUp(ctx) }
 
 func (t *Task) Name() string { return Name }
 
@@ -250,6 +316,7 @@ func (t *Task) drain(ctx context.Context) bool {
 	t.answerOverdue(ctx)
 	t.expirePlans(ctx)
 	t.advancePlans(ctx)
+	t.resumePlans(ctx)
 	claimed := false
 	for _, l := range t.lanes {
 		claimed = t.fill(ctx, l) || claimed
@@ -262,7 +329,7 @@ func (t *Task) drain(ctx context.Context) bool {
 // claimed any.
 func (t *Task) fill(ctx context.Context, l lane) bool {
 	return kit.Drain(ctx, l.slots, &t.running, "claim ontology generation failed", func(ctx context.Context) (func(context.Context), error) {
-		gen, err := t.queue.ClaimOntologyGeneration(ctx, t.workerID, t.cfg.Lease, l.kind)
+		gen, err := t.queue.ClaimOntologyGeneration(ctx, t.workerID, t.cfg.Lease, l.kind, t.cfg.MaxRunningPerWorkspace)
 		if err != nil || gen == nil {
 			return nil, err
 		}
@@ -666,7 +733,7 @@ func (t *Task) outcome(ctx context.Context, gen *model.OntologyGeneration, resul
 		logger.Warn("ontology generation attempt failed")
 	}
 	if failure.Uncounted {
-		retryAt := t.now().Add(busyRetry)
+		retryAt := t.now().Add(cmp.Or(failure.After, busyRetry))
 		usage.RetryAt, usage.Uncounted, usage.Error = &retryAt, true, failure.Message
 		return usage
 	}
@@ -713,13 +780,13 @@ func (t *Task) versionLoad(ctx context.Context, v *model.OntologyVersion, reques
 		logger.Info("a load would refuse the version; it waits for review", "why", refusal)
 		return nil
 	}
-	budget := t.graph.MonthBudget(t.now())
+	budget := t.graphBudget(t.now())
 	spent, err := t.queue.SumFoundryGraphJobSpend(ctx, v.WorkspaceID, budget.Since)
 	switch {
 	case err != nil:
 		logger.Warn("sum the month's load spend failed; the version waits for review", "err", err)
 		return nil
-	case spent >= budget.CapMicros:
+	case budget.CapMicros.Left(spent) <= 0:
 		logger.Info("the workspace has spent this month's loads; the version waits for review", "workspace", v.WorkspaceID, "spent_micros", spent)
 		return nil
 	}

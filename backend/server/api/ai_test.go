@@ -29,6 +29,7 @@ import (
 	foundrystore "github.com/helixdb/helix-foundry/backend/store"
 	foundrymodel "github.com/helixdb/helix-foundry/backend/store/model"
 	"github.com/helixdb/helix-foundry/backend/workspace/ai"
+	"github.com/helixdb/helix-foundry/backend/workspace/allowance/allowancetest"
 )
 
 // ownKey is a workspace's own key: it must reach no response, error, log
@@ -79,7 +80,7 @@ type aiStore struct {
 	foundrystore.Unimplemented
 	view     foundrymodel.FoundryAIView
 	saved    []*foundrymodel.FoundryAIConfig
-	perHour  []int
+	perHour  []foundrymodel.Cap
 	defaults []string
 	// full refuses every save as over the hourly cap.
 	full bool
@@ -115,7 +116,7 @@ func (s *aiStore) GetActiveFoundryAIConfig(context.Context, string) (*foundrymod
 	return s.view.Active, nil
 }
 
-func (s *aiStore) CreateFoundryAIConfig(_ context.Context, c *foundrymodel.FoundryAIConfig, perHour int) error {
+func (s *aiStore) CreateFoundryAIConfig(_ context.Context, c *foundrymodel.FoundryAIConfig, perHour foundrymodel.Cap) error {
 	s.perHour = append(s.perHour, perHour)
 	if s.deleting {
 		return foundrystore.ErrNotFound
@@ -209,7 +210,7 @@ func aiKeyring(t *testing.T) *secretbox.Keyring {
 func aiService(t *testing.T, cfg *config.Config, plan string) (*Service, *aiStore) {
 	t.Helper()
 	store := &aiStore{}
-	s := &Service{deps: &runtimeDeps{Cfg: cfg, DB: store, People: aiPeople{}, AI: deployment(t, cfg), ConnectorKeys: aiKeyring(t), AIResolver: fakeDNS(t)}}
+	s := &Service{deps: &runtimeDeps{Cfg: cfg, DB: store, People: aiPeople{}, AI: deployment(t, cfg), Allowance: (&allowancetest.Ledger{}).Meter(), ConnectorKeys: aiKeyring(t), AIResolver: fakeDNS(t)}}
 	if !cfg.Host.Local {
 		onPlans(s, &stubFoundryPlans{status: held(plan)})
 	}

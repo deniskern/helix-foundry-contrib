@@ -15,7 +15,6 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
-	"github.com/helixdb/helix-foundry/backend/ontology/draftplan"
 	"github.com/helixdb/helix-foundry/backend/ontology/engine"
 	foundryv1 "github.com/helixdb/helix-foundry/backend/pb/gen/go/helix/foundry/v1"
 	"github.com/helixdb/helix-foundry/backend/pkg/id"
@@ -26,18 +25,21 @@ import (
 const (
 	maxDocumentSetNameChars        = 120
 	maxDocumentSetDescriptionChars = 1000
-	// maxDocumentSets bounds the live sets a create may bring a workspace to:
-	// a generation gives the agent each set it picks as a source with up to
-	// engine.MaxSetDocuments documents. A workspace whose ontologies'
-	// sets became its own may hold more; it can't create another then.
-	maxDocumentSets = draftplan.MaxDocumentSets
+	// maxDocumentSets bounds the live sets a create may bring a hosted
+	// workspace to (config.Host.Hold), so one generation can read them all
+	// (foundry.ontology.max_document_sets, the same by default); a
+	// self-hosted install's may hold any number. A workspace whose
+	// ontologies' sets became its own may hold more; it can't create another
+	// then.
+	maxDocumentSets = 20
 )
 
 // CreateFoundryDocumentSet adds a named set to the workspace, a folder of
 // the Data tree for documents read together (contracts, say, apart from
 // everything else). Names are unique among the workspace's live sets, case
-// and accents aside: AlreadyExists otherwise. A workspace creates up to
-// maxDocumentSets. The ontology-scoped alias makes the same workspace set.
+// and accents aside: AlreadyExists otherwise. A hosted workspace
+// creates up to maxDocumentSets. The ontology-scoped alias makes the same
+// workspace set.
 func (s *Service) CreateFoundryDocumentSet(ctx context.Context, req *foundryv1.CreateFoundryDocumentSetRequest) (*foundryv1.FoundryDocumentSetResponse, error) {
 	return s.createFoundryDocumentSet(ctx, "", req)
 }
@@ -59,7 +61,7 @@ func (s *Service) createFoundryDocumentSet(ctx context.Context, ontologyID strin
 	if userID := actor(ctx).UserID; userID != "" {
 		set.CreatedByUserID = &userID
 	}
-	switch err := s.deps.DB.CreateFoundryDocumentSet(ctx, set, maxDocumentSets); {
+	switch err := s.deps.DB.CreateFoundryDocumentSet(ctx, set, s.deps.Cfg.Host.Hold(maxDocumentSets)); {
 	case errors.Is(err, foundrystore.ErrConflict):
 		return nil, status.Errorf(codes.AlreadyExists, "the workspace already has a document set named %q", name)
 	case errors.Is(err, foundrystore.ErrLimitExceeded):
@@ -369,12 +371,14 @@ func (s *Service) documentRoutes(ctx context.Context, ontologyID, versionID stri
 // person started spent extracting it this UTC month, its allowance, and
 // whether its syncs are paused, as the syncer decides (syncer's pause): it
 // holds documents, and its allowance or its workspace's is spent
-// (foundrymodel.FoundryDocumentSetSpend.Left), or the month leaves work no person
-// started nothing (foundrymodel.FoundryGraphBudget.CapFor). What that work spent
+// (foundrymodel.FoundryDocumentSetSpend.Left), the month leaves work no person
+// started nothing (foundrymodel.FoundryGraphBudget.CapFor), or the workspace
+// has used the AI its plan includes (allowance.Meter.NewWork). What that work spent
 // is read for all such sets in one read, with one of the month's graph
 // spend, and not at all when none is among them.
 func (s *Service) foundryDocumentSetProtos(ctx context.Context, workspaceID string, sets []*foundrymodel.FoundryDocumentSet) ([]*foundryv1.FoundryDocumentSet, error) {
-	cfg := s.deps.Cfg.Foundry
+	now := time.Now()
+	cfg := s.deps.Cfg.FoundryAt(now)
 	allowances := cfg.SetAllowances()
 	var allowed []string
 	for _, set := range sets {
@@ -386,10 +390,10 @@ func (s *Service) foundryDocumentSetProtos(ctx context.Context, workspaceID stri
 		}
 	}
 	spend := map[string]foundrymodel.FoundryDocumentSetSpend{}
-	// monthSpent is whether the month leaves work no person started nothing.
+	// monthSpent is whether the month leaves work no person started nothing,
+	// or the workspace's AI is used up.
 	monthSpent := false
 	if len(allowed) > 0 {
-		now := time.Now()
 		var err error
 		if spend, err = s.deps.DB.FoundryDocumentSetSpend(ctx, workspaceID, allowed, now); err != nil {
 			return nil, status.Errorf(codes.Internal, "read document set spend: %v", err)
@@ -399,7 +403,11 @@ func (s *Service) foundryDocumentSetProtos(ctx context.Context, workspaceID stri
 		if err != nil {
 			return nil, status.Errorf(codes.Internal, "read the month's graph spend: %v", err)
 		}
-		monthSpent = spent >= budget.CapFor(nil)
+		stands, err := s.newWork(ctx, workspaceID)
+		if err != nil {
+			return nil, err
+		}
+		monthSpent = budget.CapFor(nil).Left(spent) <= 0 || stands != nil && stands.UsedUp != nil
 	}
 	out := make([]*foundryv1.FoundryDocumentSet, len(sets))
 	for i, set := range sets {
@@ -418,7 +426,7 @@ func (s *Service) foundryDocumentSetProtos(ctx context.Context, workspaceID stri
 			c.MaxDocuments = int32(cfg.Events.MaxExtracted)
 		}
 		if allowance, ok := allowances[owner.ConnectorKind]; ok {
-			c.MonthSystemUsdMicros, c.MaxMonthSystemUsdMicros = spend[set.ID].USDMicros, &allowance.SetMicros
+			c.MonthSystemUsdMicros, c.MaxMonthSystemUsdMicros = spend[set.ID].USDMicros, allowance.SetMicros.Limit()
 			c.Paused = set.Documents > 0 && (spend[set.ID].Left(allowance) <= 0 || monthSpent)
 		}
 		out[i].Connector = c

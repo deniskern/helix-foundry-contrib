@@ -18,6 +18,7 @@ import (
 	foundrystore "github.com/helixdb/helix-foundry/backend/store"
 	"github.com/helixdb/helix-foundry/backend/store/model"
 	"github.com/helixdb/helix-foundry/backend/workspace/ai"
+	"github.com/helixdb/helix-foundry/backend/workspace/allowance"
 )
 
 const (
@@ -46,12 +47,13 @@ type store interface {
 	GetOntologyGeneration(ctx context.Context, ontologyID, id string) (*model.OntologyGeneration, error)
 	ListPendingFoundryDocuments(ctx context.Context, loadID string) ([]*model.FoundryDocument, error)
 	ListFoundryLoadUnread(ctx context.Context, loadIDs []string) (map[string]model.FoundryLoadUnread, error)
+	FoundryLoadWithdraws(ctx context.Context, ontologyID, loadID string) (bool, error)
 	ListRemovedFoundryDocuments(ctx context.Context, loadID string) ([]string, error)
 	RecordFoundryDocumentRemoval(ctx context.Context, jobID, workerID, documentID string) error
 	DeleteFoundryDocument(ctx context.Context, workspaceID, id string) error
 	SumFoundryGraphJobSpend(ctx context.Context, workspaceID string, since time.Time) (int64, error)
 	UpdateFoundryGraphJob(ctx context.Context, id, workerID string, update model.FoundryGraphJobUpdate) error
-	FoundryGraphJobWaiting(ctx context.Context, waited time.Duration) (bool, error)
+	FoundryGraphJobWaiting(ctx context.Context, waited time.Duration, maxRunning int) (bool, error)
 	SetFoundryGraphJobSources(ctx context.Context, id, workerID string, sources []model.FoundryLoadSource) error
 	ListFoundryLoadSources(ctx context.Context, loadIDs []string) (map[string][]model.FoundryLoadSource, error)
 	ListConnectorChangeBatchesAfter(ctx context.Context, workspaceID, connectorID, table string, afterSeq, toSeq int64) (
@@ -118,7 +120,10 @@ type runner struct {
 	boosts ports.Boosts
 	agent  agent
 	// ai resolves, every attempt that extracts, the models and key it runs on.
-	ai        resolver
+	ai resolver
+	// meter records what each Extract spends, and refuses one past the
+	// workspace's AI allowance.
+	meter     *allowance.Meter
 	documents documentStore
 	snapshots *engine.SnapshotCache
 	// enrichment is the load's side of People enrichment's step.

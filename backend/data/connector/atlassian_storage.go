@@ -1,12 +1,14 @@
 package connector
 
 import (
+	"bytes"
 	"cmp"
 	"html"
 	"regexp"
 	"strings"
 
 	"github.com/JohannesKaufmann/html-to-markdown/v2/converter"
+	"github.com/JohannesKaufmann/html-to-markdown/v2/marker"
 	"github.com/JohannesKaufmann/html-to-markdown/v2/plugin/base"
 	"github.com/JohannesKaufmann/html-to-markdown/v2/plugin/commonmark"
 	"github.com/JohannesKaufmann/html-to-markdown/v2/plugin/strikethrough"
@@ -27,6 +29,9 @@ import (
 //     linked when it names a URL; an emoticon is its emoji;
 //   - a task list is a Markdown task list, of "[ ]" and "[x]" items;
 //   - an image and a placeholder, which have no text, are left out;
+//   - a date is its day;
+//   - a table Markdown can't hold (a list in a cell, say) is a row a line,
+//     its cells joined by " | ";
 //   - any other macro or element keeps its body's text and drops its
 //     parameters.
 //
@@ -36,23 +41,25 @@ var (
 	// confluenceCDATA is a CDATA section, which an HTML parser reads as a
 	// comment: its text is escaped in its place first.
 	confluenceCDATA = regexp.MustCompile(`(?s)<!\[CDATA\[(.*?)\]\]>`)
-	// confluenceSelfClosing is an empty ac: or ri: element written
+	// confluenceSelfClosing is an empty ac:, ri: or time element written
 	// <x/>, which an HTML parser reads as left open: it is closed first.
-	confluenceSelfClosing = regexp.MustCompile(`<((?:ac|ri):[a-z-]+)((?:\s[^<>]*?)?)\s*/>`)
+	confluenceSelfClosing = regexp.MustCompile(`<((?:ac|ri):[a-z-]+|time)((?:\s[^<>]*?)?)\s*/>`)
 	// confluenceEmptyQuote is a quote's blank line, which the converter
 	// writes with a trailing space.
 	confluenceEmptyQuote = regexp.MustCompile(`(?m)^(>+) +$`)
 	// confluenceTaskMarks are a task's box while the converter runs, as
 	// characters it doesn't escape, and as Markdown once it is done: the
 	// converter escapes a "[" that leads text, which unmakes a task item.
-	confluenceTaskMarks = strings.NewReplacer(confluenceTaskOpen, "[ ]", confluenceTaskDone, "[x]")
+	// A pipe in code is kept the same way: a backslash before it would show.
+	confluenceTaskMarks = strings.NewReplacer(confluenceTaskOpen, "[ ]", confluenceTaskDone, "[x]", confluenceCodePipe, "|")
 )
 
-// A task's box while the converter runs: private-use characters, which no
-// page's text has a reason to hold.
+// A task's box, and a pipe in a cell's code, while the converter runs:
+// private-use characters, which no page's text has a reason to hold.
 const (
 	confluenceTaskOpen = "\ue000"
 	confluenceTaskDone = "\ue001"
+	confluenceCodePipe = "\ue002"
 )
 
 // confluenceQuoteMacros are the macros that become quotes.
@@ -71,15 +78,81 @@ func confluenceMarkdown(storage, site string) (string, error) {
 	confluenceRewrite(doc)
 	conv := converter.NewConverter(converter.WithPlugins(base.NewBasePlugin(), commonmark.NewCommonmarkPlugin(),
 		table.NewTablePlugin(), strikethrough.NewStrikethroughPlugin()))
+	// Ahead of the table plugin's own fallback, which runs cells together.
+	conv.Register.Renderer(confluenceRow, converter.PriorityEarly)
 	out, err := conv.ConvertNode(doc, converter.WithDomain(site))
 	return confluenceTaskMarks.Replace(confluenceEmptyQuote.ReplaceAllString(string(out), "$1")), err
 }
 
-// confluenceRewrite replaces every ac: and ri: element under n with the
+// confluenceRow writes a row of a table the table plugin gave up on; the rows
+// of a Markdown table never come here.
+func confluenceRow(ctx converter.Context, w converter.Writer, n *xhtml.Node) converter.RenderStatus {
+	if n.Data != "tr" {
+		return converter.RenderTryNext
+	}
+	var cells []string
+	for c := n.FirstChild; c != nil; c = c.NextSibling {
+		if c.Data != "td" && c.Data != "th" {
+			continue
+		}
+		// A code block or a table inside the cell needs its own lines.
+		own := confluenceOwnLines(c)
+		if !own {
+			confluenceFlatten(c)
+		}
+		var b bytes.Buffer
+		ctx.RenderNodes(ctx, &b, c)
+		cell := strings.TrimSpace(b.String())
+		if own {
+			cell = "\n\n" + cell + "\n\n"
+		} else {
+			// A pipe is marked so it is no cell's end. Text still carries the
+			// converter's escape byte before one; a list's no longer does.
+			cell = strings.ReplaceAll(cell, "<!--THE END-->", "") // the converter's, between two lists
+			cell = strings.ReplaceAll(strings.Join(strings.Fields(cell), " "), string(marker.MarkerEscaping)+"|", "|")
+			cell = strings.ReplaceAll(cell, "|", `\|`)
+		}
+		cells = append(cells, cell)
+	}
+	if line := strings.Join(cells, " | "); strings.Trim(line, " |") != "" {
+		_, _ = w.WriteString("\n\n" + line + "\n\n")
+	}
+	return converter.RenderSuccess
+}
+
+// confluenceOwnLines reports whether n holds a code block or a table.
+func confluenceOwnLines(n *xhtml.Node) bool {
+	for c := range n.Descendants() {
+		if c.Type == xhtml.ElementNode && (c.Data == "pre" || c.Data == "table") {
+			return true
+		}
+	}
+	return false
+}
+
+// confluenceFlatten readies a cell for one line: a heading or a quote in it is
+// plain text, as its mark would take the whole row, and a pipe in code is
+// told from one in text.
+func confluenceFlatten(cell *xhtml.Node) {
+	for n := range cell.Descendants() {
+		switch n.Data {
+		case "h1", "h2", "h3", "h4", "h5", "h6", "blockquote":
+			n.Data = "div"
+		case "code", "var", "samp", "kbd", "tt":
+			for t := range n.Descendants() {
+				if t.Type == xhtml.TextNode {
+					t.Data = strings.ReplaceAll(t.Data, "|", confluenceCodePipe)
+				}
+			}
+		}
+	}
+}
+
+// confluenceRewrite replaces every ac:, ri: and time element under n with the
 // HTML it stands for, rewriting what that holds in turn.
 func confluenceRewrite(n *xhtml.Node) {
 	for c := n.FirstChild; c != nil; {
-		if c.Type != xhtml.ElementNode || !strings.Contains(c.Data, ":") {
+		if c.Type != xhtml.ElementNode || c.Data != "time" && !strings.Contains(c.Data, ":") {
 			confluenceRewrite(c)
 			c = c.NextSibling
 			continue
@@ -98,10 +171,15 @@ func confluenceRewrite(n *xhtml.Node) {
 	}
 }
 
-// confluenceReplace is what an ac: or ri: element stands for: new nodes,
+// confluenceReplace is what an ac:, ri: or time element stands for: new nodes,
 // or its own children taken out of it. Never the element itself.
 func confluenceReplace(n *xhtml.Node) []*xhtml.Node {
 	switch n.Data {
+	case "time": // a date's day is only in its datetime attribute
+		if day := confluenceAttr(n, "datetime"); n.FirstChild == nil && day != "" {
+			return []*xhtml.Node{confluenceText(day)}
+		}
+		return confluenceChildren(n)
 	case "ac:structured-macro", "ac:macro":
 		return confluenceMacro(n)
 	case "ac:adf-node":

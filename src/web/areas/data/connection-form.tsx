@@ -825,7 +825,7 @@ export function ConnectionForm({
       // The first sync starts with the connection; a refusal is reported but
       // the connection is kept.
       await syncConnector(id, created.connector.id, "created").catch((e) =>
-        notify(errorText(e), true),
+        notify(errorText(e), e),
       );
       await onDone(created.connector, "Connected. The first sync is queued");
     });
@@ -904,19 +904,10 @@ export function ConnectionForm({
       !!storedShopify &&
       (shopifyStore(form.shop) !== shopifyStore(storedShopify.shop || "") ||
         form.clientId.trim() !== (storedShopify.clientId || ""));
-  // An Amazon secret pair belongs to its region and app: another one takes
-  // its own.
-  const storedAmazon =
-      stored && "amazonSeller" in stored ? stored.amazonSeller : undefined,
-    amazonMoved =
-      form.kind === "amazon_seller" &&
-      !!storedAmazon &&
-      (form.region !== storedAmazon.region ||
-        form.clientId.trim() !== storedAmazon.clientId),
-    // Its client secret and refresh token go together: one asks for both.
-    amazonPair =
-      form.kind === "amazon_seller" &&
-      (!!form.clientSecret.trim() || !!form.refreshToken.trim());
+  // An Amazon client secret and refresh token go together: one asks for both.
+  const amazonPair =
+    form.kind === "amazon_seller" &&
+    (!!form.clientSecret.trim() || !!form.refreshToken.trim());
   // An eBay secret belongs to its keyset: another App ID takes its own. Its
   // parts are stored as one: a change to any takes the Cert ID and the
   // refresh token, and a signing key's two parts go together.
@@ -953,7 +944,6 @@ export function ConnectionForm({
       convexMoved ||
       restMoved ||
       shopifyMoved ||
-      amazonMoved ||
       ebayMoved,
     // An OAuth grant's parts go together: once one is set, all are needed.
     grantStarted =
@@ -1901,6 +1891,7 @@ export function ConnectionForm({
                 options={(Object.keys(AMAZON_REGIONS) as AmazonRegion[]).map(
                   (value) => ({ value, label: AMAZON_REGIONS[value] }),
                 )}
+                disabled={editing}
               />
             </label>
             <label>
@@ -1960,8 +1951,15 @@ export function ConnectionForm({
                 placeholder="amzn1.application-oa2-client.…"
                 value={form.clientId}
                 onChange={(e) => update("clientId", e.target.value)}
+                readOnly={editing}
               />
             </label>
+            {editing && (
+              <p className="span2 muted small">
+                For another seller, region or app, make a new connection: this
+                one keeps what it has read.
+              </p>
+            )}
             <label>
               LWA client secret
               <input
@@ -1971,7 +1969,7 @@ export function ConnectionForm({
                 spellCheck={false}
                 required={credentialRequired || amazonPair}
                 placeholder={
-                  secretHint && !amazonMoved && !amazonPair
+                  secretHint && !amazonPair
                     ? "Leave blank to keep the stored one"
                     : "amzn1.oa2-cs.v1.…"
                 }
@@ -1987,7 +1985,7 @@ export function ConnectionForm({
                 spellCheck={false}
                 required={credentialRequired || amazonPair}
                 placeholder={
-                  secretHint && !amazonMoved && !amazonPair
+                  secretHint && !amazonPair
                     ? `Leave blank to keep ${secretHint}`
                     : "Atzr|…"
                 }
@@ -2056,6 +2054,8 @@ export function ConnectionForm({
                   Earlier months stay as they were first read and are never
                   asked for again, so choose more before the first sync for more
                   history (Amazon keeps 18 months), then fewer for faster syncs.
+                  {form.extraTables.includes("vat_transactions") &&
+                    " VAT transactions always ask for at least 2."}
                 </p>
               </>
             )}
@@ -2356,8 +2356,8 @@ export function ConnectionForm({
               />
               <small className="muted">
                 {noKey
-                  ? "One owner/name per line. Leave blank to sync every repository Helix Foundry is installed on that the account can see, up to 100."
-                  : "One owner/name per line. Leave blank to sync every repository the token can read, up to 100."}
+                  ? "One owner/name per line. Leave blank to sync every repository Helix Foundry is installed on that the account can see; of more than 100, the 100 pushed to last."
+                  : "One owner/name per line. Leave blank to sync every repository the token can read; of more than 100, the 100 pushed to last."}
               </small>
             </label>
             <label>
@@ -2847,9 +2847,9 @@ export function ConnectionForm({
               </label>
             ))}
             <p className="span2 muted small">
-              A refresh token lasts about 90 days and Foundry can’t renew it.
-              Enter a new one before then, with the client secret and developer
-              token, or syncs stop.
+              Foundry renews the refresh token at every sync. Enter a new one,
+              with the client secret and developer token, only if it was revoked
+              or no sync has run for about 90 days.
             </p>
           </>
         )}
@@ -3521,21 +3521,32 @@ export function ConnectionForm({
                       </label>
                     </>
                   )}
-                  {form.kind === "sqlserver" && (
+                  {form.kind !== "clickhouse" && (
                     <label className="span2">
                       Cursor columns (optional)
                       <textarea
                         autoComplete="off"
                         spellCheck={false}
-                        placeholder="orders rv"
+                        placeholder={
+                          form.kind === "sqlserver"
+                            ? "orders rv"
+                            : "orders updated_at"
+                        }
                         value={form.cursorColumns}
                         onChange={(e) =>
                           update("cursorColumns", e.target.value)
                         }
                       />
                       <small className="muted">
-                        One table and its <code>rowversion</code> column per
-                        line: syncs read only the rows changed since the last.
+                        {form.kind === "sqlserver" ? (
+                          <>
+                            One table and its <code>rowversion</code> column per
+                            line: syncs read only the rows changed since the
+                            last.
+                          </>
+                        ) : (
+                          "One table and the indexed column its application sets on every write per line: syncs read only the rows changed since the last. Deleted rows go at the next full read."
+                        )}
                       </small>
                     </label>
                   )}
@@ -3569,7 +3580,6 @@ export function ConnectionForm({
                   )}
                   {method && !cdcAllowed && plan.isSuccess && (
                     <ProGate
-                      compact
                       tier="max"
                       className="span2"
                       feature="Change data capture"
@@ -4127,21 +4137,17 @@ export function ConnectionForm({
           {errorText(start.error)}
         </p>
       )}
-      {/* The plan can change under an open form: the WFE's Pro refusal
-          becomes the gate, with its way to upgrade. */}
+      {/* The plan can change under an open form: the WFE's refusal of
+          change data capture, the one setting a plan decides, becomes the
+          gate, with its way to upgrade. */}
       {error &&
         (isProRequired(error) ? (
-          // Change data capture is refused below Max, the kind below Pro.
-          /change data capture/i.test(error.message) ? (
-            <ProGate
-              tier="max"
-              feature="Change data capture"
-              title="Change data capture needs Foundry Max"
-              pitch="Max follows PostgreSQL’s and MySQL’s logs, so syncs read only the rows that changed. Or turn change data capture off under Connection options."
-            />
-          ) : (
-            <ProGate feature={`${label} connections`} />
-          )
+          <ProGate
+            tier="max"
+            feature="Change data capture"
+            title="Change data capture needs Foundry Max"
+            pitch="Max follows PostgreSQL’s and MySQL’s logs, so syncs read only the rows that changed. Or turn change data capture off under Connection options."
+          />
         ) : (
           <p role="alert" className="error-box">
             {errorText(error)}
